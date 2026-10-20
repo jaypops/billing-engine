@@ -1,5 +1,3 @@
-// src/routes/plans.rs
-
 use axum::{
     Json,
     extract::{Path, Query, State},

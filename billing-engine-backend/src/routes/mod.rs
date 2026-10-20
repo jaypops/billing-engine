@@ -8,7 +8,7 @@ pub mod auth;
 pub mod customers;
 pub mod health;
 pub mod plans;
-pub mod subscriptions;
+
 
 pub struct SecurityAddon;
 
@@ -54,10 +54,11 @@ pub fn app() -> axum::Router<AppState> {
         .routes(routes!(plans::get_plan))
         .routes(routes!(plans::archive_plan))
         .routes(routes!(
-            subscriptions::create_subscription,
-            subscriptions::list_subscriptions
+            crate::subscription::handlers::create,
+            crate::subscription::handlers::list
         ))
-        .routes(routes!(subscriptions::get_subscription))
+        .routes(routes!(crate::subscription::handlers::get))
+        .routes(routes!(crate::subscription::handlers::activate))
         .split_for_parts();
 
     router.merge(Scalar::with_url("/docs", api))
