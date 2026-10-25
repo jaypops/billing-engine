@@ -9,16 +9,16 @@ const DEFAULT_PORT: u16 = 3000;
 
 impl Config {
     pub fn from_env() -> Self {
-        let port = std::env::var("PORT")
-            .unwrap_or_else(|_| DEFAULT_PORT.to_string())
-            .parse::<u16>()
-            .expect("PORT must be a valid u16");
+        let port = match std::env::var("PORT") {
+            Ok(v) => v
+                .trim()
+                .parse::<u16>()
+                .expect("PORT must be a valid u16"),
+            Err(_) => DEFAULT_PORT,
+        };
 
-        let database_url =
-            std::env::var("DATABASE_URL").expect("DATABASE_URL must be set in the environment");
-
-        let paystack_secret_key = std::env::var("PAYSTACK_SECRET_KEY")
-            .expect("PAYSTACK_SECRET_KEY must be set in the environment");
+        let database_url = read_required("DATABASE_URL");
+        let paystack_secret_key = read_required("PAYSTACK_SECRET_KEY");
 
         Config {
             port,
@@ -26,4 +26,16 @@ impl Config {
             paystack_secret_key,
         }
     }
+}
+
+fn read_required(key: &str) -> String {
+    let raw = std::env::var(key)
+        .unwrap_or_else(|_| panic!("{key} must be set in the environment"));
+    let trimmed = raw.trim();
+    assert!(
+        !trimmed.is_empty(),
+        "{key} is set but empty (after trimming whitespace); \
+         check your .env for a stray space, newline, or trailing '='"
+    );
+    trimmed.to_string()
 }

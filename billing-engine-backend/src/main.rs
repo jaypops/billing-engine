@@ -1,14 +1,16 @@
-use crate::config::Config;
+use crate::{config::Config, paystack::client::PaystackClient};
 use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
 mod auth;
 mod config;
 mod error;
+mod money;
+mod paystack;
 mod routes;
 mod state;
-mod money;
 mod subscription;
+mod payment_attempts;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -29,7 +31,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     sqlx::migrate!().run(&pool).await?;
 
-    let state = state::AppState { config, db: pool };
+    let paystack_secret_key = config.paystack_secret_key.clone();
+
+    let state = state::AppState {
+        config,
+        db: pool,
+        paystack: PaystackClient::new(paystack_secret_key),
+    };
 
     let app = routes::app().with_state(state);
 

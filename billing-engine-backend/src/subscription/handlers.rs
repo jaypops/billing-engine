@@ -9,9 +9,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
-    auth::extractor::{AdminUser, AuthUser},
-    error::AppError,
-    state::AppState,
+    auth::{extractor::{AdminUser, AuthUser}, owner_for}, error::AppError, state::AppState,
 };
 
 use super::model::Subscription;
@@ -38,9 +36,7 @@ fn service(state: &AppState) -> SubscriptionService {
     SubscriptionService::new(state.db.clone())
 }
 
-fn owner_for(user: &crate::auth::CurrentUser) -> Option<Uuid> {
-    if user.is_admin { None } else { Some(user.id) }
-}
+
 
 #[utoipa::path(
     post,
@@ -128,8 +124,8 @@ pub async fn activate(
     AdminUser(_auth): AdminUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<SubscriptionResponse>, AppError> {
-    let subscription = service(&state)
-        .activate_pending(id, None, Utc::now())
-        .await?;
+    let mut tx = state.db.begin().await?;
+    let subscription = SubscriptionService::activate_pending(&mut tx, id, None, Utc::now()).await?;
+    tx.commit().await?;
     Ok(Json(SubscriptionResponse { subscription }))
 }

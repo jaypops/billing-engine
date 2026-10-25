@@ -9,7 +9,6 @@ pub mod customers;
 pub mod health;
 pub mod plans;
 
-
 pub struct SecurityAddon;
 
 impl Modify for SecurityAddon {
@@ -59,6 +58,7 @@ pub fn app() -> axum::Router<AppState> {
         ))
         .routes(routes!(crate::subscription::handlers::get))
         .routes(routes!(crate::subscription::handlers::activate))
+        .routes(routes!(crate::payment_attempts::handlers::pay))
         .split_for_parts();
 
     router.merge(Scalar::with_url("/docs", api))

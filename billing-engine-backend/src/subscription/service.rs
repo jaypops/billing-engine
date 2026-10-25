@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::error::AppError;
@@ -19,32 +19,7 @@ impl SubscriptionService {
     }
 
     pub async fn get(&self, id: Uuid, owner: Option<Uuid>) -> Result<Subscription, AppError> {
-        sqlx::query_as!(
-            Subscription,
-            r#"
-            SELECT s.id,
-                   s.customer_id,
-                   s.plan_id,
-                   s.status AS "status: SubscriptionStatus",
-                   s.billing_anchor,
-                   s.period_number,
-                   s.current_period_start,
-                   s.current_period_end,
-                   s.cancel_at_period_end,
-                   s.trial_ends_at,
-                   s.canceled_at,
-                   s.created_at
-              FROM subscriptions s
-              JOIN customers c ON c.id = s.customer_id
-             WHERE s.id = $1
-               AND ($2::uuid IS NULL OR c.user_id = $2)
-            "#,
-            id,
-            owner,
-        )
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| AppError::NotFound("subscription not found".into()))
+        Self::get_on(&self.pool, id, owner).await
     }
 
     pub async fn list(&self, owner: Option<Uuid>) -> Result<Vec<Subscription>, AppError> {
@@ -154,8 +129,44 @@ impl SubscriptionService {
         Ok(sub)
     }
 
+    async fn get_on<'e, E>(
+        executor: E,
+        id: Uuid,
+        owner: Option<Uuid>,
+    ) -> Result<Subscription, AppError>
+    where
+        E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+    {
+        sqlx::query_as!(
+            Subscription,
+            r#"
+            SELECT s.id,
+                   s.customer_id,
+                   s.plan_id,
+                   s.status AS "status: SubscriptionStatus",
+                   s.billing_anchor,
+                   s.period_number,
+                   s.current_period_start,
+                   s.current_period_end,
+                   s.cancel_at_period_end,
+                   s.trial_ends_at,
+                   s.canceled_at,
+                   s.created_at
+              FROM subscriptions s
+              JOIN customers c ON c.id = s.customer_id
+             WHERE s.id = $1
+               AND ($2::uuid IS NULL OR c.user_id = $2)
+            "#,
+            id,
+            owner,
+        )
+        .fetch_optional(executor)
+        .await?
+        .ok_or_else(|| AppError::NotFound("subscription not found".into()))
+    }
+
     pub async fn activate_pending(
-        &self,
+        conn: &mut PgConnection,
         id: Uuid,
         owner: Option<Uuid>,
         now: DateTime<Utc>,
@@ -173,13 +184,15 @@ impl SubscriptionService {
             id,
             owner,
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *conn)
         .await?
         .ok_or_else(|| AppError::NotFound("subscription not found".into()))?;
 
         match pre.status {
             SubscriptionStatus::Pending => { /* proceed */ }
-            SubscriptionStatus::Active => return self.get(id, owner).await,
+            SubscriptionStatus::Active => {
+                return Self::get_on(&mut *conn, id, owner).await;
+            }
             other => {
                 return Err(AppError::Conflict(format!(
                     "subscription {id} is {other:?}; activate_pending requires pending"
@@ -221,7 +234,7 @@ impl SubscriptionService {
             now,
             period_end,
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *conn)
         .await?;
 
         match row {
@@ -233,11 +246,11 @@ impl SubscriptionService {
                         WHERE id = $1"#,
                     id,
                 )
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *conn)
                 .await?;
 
                 match status {
-                    Some(SubscriptionStatus::Active) => self.get(id, owner).await,
+                    Some(SubscriptionStatus::Active) => Self::get_on(&mut *conn, id, owner).await,
                     Some(s) => Err(AppError::Conflict(format!(
                         "subscription {id} is {s:?}; activate_pending requires pending"
                     ))),
