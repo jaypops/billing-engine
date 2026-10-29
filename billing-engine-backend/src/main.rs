@@ -6,11 +6,14 @@ mod auth;
 mod config;
 mod error;
 mod money;
+mod test_support;
+mod crypto;
 mod paystack;
 mod routes;
 mod state;
 mod subscription;
 mod payment_attempts;
+mod saved_authorizations;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

@@ -3,6 +3,7 @@ pub struct Config {
     pub port: u16,
     pub database_url: String,
     pub paystack_secret_key: String,
+    pub auth_encryption_key: String,
 }
 
 const DEFAULT_PORT: u16 = 3000;
@@ -19,11 +20,13 @@ impl Config {
 
         let database_url = read_required("DATABASE_URL");
         let paystack_secret_key = read_required("PAYSTACK_SECRET_KEY");
+        let auth_encryption_key = read_required("AUTHORIZATION_ENCRYPTION_KEY");
 
         Config {
             port,
             database_url,
             paystack_secret_key,
+            auth_encryption_key,    
         }
     }
 }

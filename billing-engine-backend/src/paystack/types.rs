@@ -68,6 +68,7 @@ pub struct TransactionAuthorization {
     pub authorization_code: Option<String>,
     pub reusable: Option<bool>,
     pub bin: Option<String>,
+    #[serde(rename = "last4")]
     pub last4: Option<String>,
     pub exp_month: Option<String>,
     pub exp_year: Option<String>,

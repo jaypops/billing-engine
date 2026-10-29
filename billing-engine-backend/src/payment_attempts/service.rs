@@ -1,7 +1,7 @@
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::model::{PaymentAttempt, PaymentStatus};
+use super::model::{PaymentAttempt, PaymentStatus, ReviewReason};
 use crate::{error::AppError, subscription::status::SubscriptionStatus};
 
 const OPEN_ATTEMPT_CONSTRAINT: &str = "payment_attempts_one_open_per_subscription";
@@ -61,6 +61,7 @@ pub async fn create_pending(
             amount,
             currency,
             status AS "status: PaymentStatus",
+            review_reason AS "review_reason: ReviewReason",
             authorization_url,
             access_code,
             created_at,
@@ -122,6 +123,7 @@ pub async fn record_checkout(
             amount,
             currency,
             status AS "status: PaymentStatus",
+            review_reason AS "review_reason: ReviewReason",
             authorization_url,
             access_code,
             created_at,
@@ -186,6 +188,7 @@ async fn fetch_attempt(
                   status AS "status: PaymentStatus",
                   authorization_url, access_code,
                   amount, currency,
+                  review_reason AS "review_reason: ReviewReason",
                   created_at, updated_at
            FROM payment_attempts
            WHERE id = $1"#,
@@ -231,6 +234,7 @@ pub async fn transition_attempt_status(
                      status AS "status: PaymentStatus",
                      authorization_url, access_code,
                      amount, currency,
+                     review_reason AS "review_reason: ReviewReason",
                      created_at, updated_at"#,
         attempt_id,
         target.as_str(),
@@ -256,6 +260,94 @@ pub async fn transition_attempt_status(
             }
         }
     }
+}
+
+/// Flags a payment attempt for manual review with the given reason.
+///
+/// First reason wins: the update only writes while `review_reason` is still
+/// NULL. If the attempt already has a reason, this returns `Ok(())` without
+/// writing, so repeated or concurrent verifies are safe. A different later
+/// reason is logged as a warning and the stored one is kept.
+///
+/// Never changes `status`; moving the attempt is a separate step, so callers
+/// can combine both in one transaction. Returns `NotFound` if the attempt does
+/// not exist.
+///
+/// Takes a connection so the caller owns the transaction. It does no ownership
+/// check, so user-facing handlers must authorize the user before calling it.
+pub async fn record_review_reason(
+    conn: &mut PgConnection,
+    attempt_id: Uuid,
+    reason: ReviewReason,
+) -> Result<(), AppError> {
+    let rows = sqlx::query!(
+        r#"UPDATE payment_attempts
+              SET review_reason = $2,
+                  updated_at = now()
+            WHERE id = $1
+              AND review_reason IS NULL"#,
+        attempt_id,
+        reason.as_str(),
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+
+    if rows == 1 {
+        return Ok(());
+    }
+
+    match fetch_attempt(conn, attempt_id).await? {
+        None => Err(AppError::NotFound(format!(
+            "payment attempt {attempt_id} not found"
+        ))),
+        Some(attempt) => match attempt.review_reason {
+            Some(existing) => {
+                if existing != reason {
+                    tracing::warn!(
+                        %attempt_id,
+                        existing = existing.as_str(),
+                        incoming = reason.as_str(),
+                        "review reason already set; keeping the first one",
+                    );
+                }
+                Ok(())
+            }
+            None => Err(AppError::Internal(format!(
+                "failed to record review reason on payment attempt {attempt_id}: \
+                 update matched no rows but reason is still unset"
+            ))),
+        },
+    }
+}
+
+pub async fn fetch_attempt_by_reference(
+    conn: &mut PgConnection,
+    reference: &str,
+    owner: Option<Uuid>,
+) -> Result<Option<PaymentAttempt>, AppError> {
+    let row = sqlx::query_as!(
+        PaymentAttempt,
+        r#"
+       SELECT pa.id, pa.subscription_id, pa.reference,
+              pa.status AS "status: PaymentStatus",
+              pa.authorization_url, pa.access_code,
+              review_reason AS "review_reason: ReviewReason",
+              pa.amount, pa.currency,
+              pa.created_at, pa.updated_at
+         FROM payment_attempts pa
+         JOIN subscriptions s ON s.id = pa.subscription_id
+         JOIN customers c ON c.id = s.customer_id
+        WHERE pa.reference = $1
+          AND ($2::uuid IS NULL OR c.user_id = $2)
+        "#,
+        reference,
+        owner,
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+
+    Ok(row)
 }
 
 #[cfg(test)]
@@ -876,5 +968,253 @@ mod tests {
             ),
             other => panic!("expected Conflict, got {other:?}"),
         }
+    }
+
+    #[sqlx::test]
+    async fn fetch_by_reference_owner_gets_attempt(pool: PgPool) {
+        let (subscription_id, user_id) = seed_pending_subscription(&pool).await;
+        let mut conn = pool.acquire().await.expect("acquire connection");
+        let attempt = make_attempt(&mut conn, subscription_id).await;
+
+        let got = fetch_attempt_by_reference(&mut conn, &attempt.reference, Some(user_id))
+            .await
+            .expect("query should succeed")
+            .expect("owner should see the attempt");
+
+        assert_eq!(got.id, attempt.id);
+        assert_eq!(got.reference, attempt.reference);
+        assert_eq!(got.subscription_id, subscription_id);
+        assert_eq!(got.amount, attempt.amount);
+        assert_eq!(got.currency, attempt.currency);
+        assert_eq!(got.status, PaymentStatus::Pending);
+    }
+
+    #[sqlx::test]
+    async fn fetch_by_reference_other_user_gets_none(pool: PgPool) {
+        // User A's attempt.
+        let (subscription_a, user_a) = seed_pending_subscription(&pool).await;
+        let mut conn = pool.acquire().await.expect("acquire connection");
+        let attempt_a = make_attempt(&mut conn, subscription_a).await;
+
+        // User B, with their own customer + subscription + attempt, so a None
+        // result proves the ownership filter discriminated — not just that B
+        // had no rows.
+        let (subscription_b, user_b) = seed_pending_subscription(&pool).await;
+        let _attempt_b = make_attempt(&mut conn, subscription_b).await;
+
+        let result = fetch_attempt_by_reference(&mut conn, &attempt_a.reference, Some(user_b))
+            .await
+            .expect("query should succeed");
+
+        assert!(
+            result.is_none(),
+            "user {user_b} must not see user {user_a}'s attempt (user_b has their own: {subscription_b})"
+        );
+    }
+
+    #[sqlx::test]
+    async fn fetch_by_reference_none_owner_gets_attempt(pool: PgPool) {
+        let (subscription_id, _) = seed_pending_subscription(&pool).await;
+        let mut conn = pool.acquire().await.expect("acquire connection");
+        let attempt = make_attempt(&mut conn, subscription_id).await;
+
+        let got = fetch_attempt_by_reference(&mut conn, &attempt.reference, None)
+            .await
+            .expect("query should succeed")
+            .expect("None owner (admin/webhook path) should see the attempt");
+
+        assert_eq!(got.id, attempt.id);
+        assert_eq!(got.reference, attempt.reference);
+        assert_eq!(got.subscription_id, subscription_id);
+        assert_eq!(got.amount, attempt.amount);
+        assert_eq!(got.currency, attempt.currency);
+        assert_eq!(got.status, PaymentStatus::Pending);
+    }
+
+    #[sqlx::test]
+    async fn fetch_by_reference_unknown_returns_none_for_any_owner(pool: PgPool) {
+        let (_, user_id) = seed_pending_subscription(&pool).await;
+        let mut conn = pool.acquire().await.expect("acquire connection");
+        let missing = new_reference();
+
+        let as_owner = fetch_attempt_by_reference(&mut conn, &missing, Some(user_id))
+            .await
+            .expect("query should succeed");
+        assert!(
+            as_owner.is_none(),
+            "unknown reference must be None for Some(owner)"
+        );
+
+        let as_admin = fetch_attempt_by_reference(&mut conn, &missing, None)
+            .await
+            .expect("query should succeed");
+        assert!(
+            as_admin.is_none(),
+            "unknown reference must be None for None owner"
+        );
+    }
+    #[sqlx::test]
+    async fn record_review_reason_sets_reason_and_bumps_updated_at(pool: PgPool) {
+        let (subscription_id, _) = seed_pending_subscription(&pool).await;
+        let mut conn = pool.acquire().await.expect("acquire connection");
+        let attempt = make_attempt(&mut conn, subscription_id).await;
+
+        // updated_at is set on insert, so give the clock a moment to move.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+        record_review_reason(&mut conn, attempt.id, ReviewReason::AmountMismatch)
+            .await
+            .expect("first reason should be recorded");
+
+        let stored = sqlx::query!(
+            r#"SELECT review_reason AS "review_reason: ReviewReason",
+                      updated_at
+                 FROM payment_attempts
+                WHERE id = $1"#,
+            attempt.id,
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("fetch stored attempt");
+
+        assert_eq!(stored.review_reason, Some(ReviewReason::AmountMismatch));
+        assert!(
+            stored.updated_at > attempt.updated_at,
+            "updated_at should advance: {} -> {}",
+            attempt.updated_at,
+            stored.updated_at,
+        );
+    }
+
+    #[sqlx::test]
+    async fn record_review_reason_is_first_reason_wins(pool: PgPool) {
+        let (subscription_id, _) = seed_pending_subscription(&pool).await;
+        let mut conn = pool.acquire().await.expect("acquire connection");
+        let attempt = make_attempt(&mut conn, subscription_id).await;
+
+        record_review_reason(&mut conn, attempt.id, ReviewReason::AmountMismatch)
+            .await
+            .expect("first reason");
+        let after_first = sqlx::query!(
+            r#"SELECT review_reason AS "review_reason: ReviewReason", updated_at
+                 FROM payment_attempts WHERE id = $1"#,
+            attempt.id,
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("fetch after first");
+
+        record_review_reason(&mut conn, attempt.id, ReviewReason::CurrencyMismatch)
+            .await
+            .expect("second reason must still return Ok");
+
+        let after_second = sqlx::query!(
+            r#"SELECT review_reason AS "review_reason: ReviewReason", updated_at
+                 FROM payment_attempts WHERE id = $1"#,
+            attempt.id,
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("fetch after second");
+
+        assert_eq!(
+            after_second.review_reason,
+            Some(ReviewReason::AmountMismatch),
+            "the first reason must survive",
+        );
+        assert_eq!(
+            after_second.updated_at, after_first.updated_at,
+            "a losing second call must not write",
+        );
+    }
+
+    #[sqlx::test]
+    async fn record_review_reason_same_reason_twice_is_ok_noop(pool: PgPool) {
+        let (subscription_id, _) = seed_pending_subscription(&pool).await;
+        let mut conn = pool.acquire().await.expect("acquire connection");
+        let attempt = make_attempt(&mut conn, subscription_id).await;
+
+        record_review_reason(&mut conn, attempt.id, ReviewReason::ReferenceMismatch)
+            .await
+            .expect("first call");
+        let after_first = sqlx::query!(
+            r#"SELECT review_reason AS "review_reason: ReviewReason", updated_at
+                 FROM payment_attempts WHERE id = $1"#,
+            attempt.id,
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("fetch after first");
+
+        record_review_reason(&mut conn, attempt.id, ReviewReason::ReferenceMismatch)
+            .await
+            .expect("repeat with same reason must be Ok");
+
+        let after_second = sqlx::query!(
+            r#"SELECT review_reason AS "review_reason: ReviewReason", updated_at
+                 FROM payment_attempts WHERE id = $1"#,
+            attempt.id,
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("fetch after second");
+
+        assert_eq!(
+            after_second.review_reason,
+            Some(ReviewReason::ReferenceMismatch)
+        );
+        assert_eq!(
+            after_second.updated_at, after_first.updated_at,
+            "repeat must not write",
+        );
+    }
+
+    #[sqlx::test]
+    async fn record_review_reason_missing_id_is_not_found(pool: PgPool) {
+        let mut conn = pool.acquire().await.expect("acquire connection");
+        let missing = Uuid::now_v7();
+
+        let err = record_review_reason(&mut conn, missing, ReviewReason::AmountMismatch)
+            .await
+            .expect_err("missing attempt should be NotFound");
+
+        match err {
+            AppError::NotFound(msg) => assert!(
+                msg.contains(&missing.to_string()),
+                "not-found message should name the id: {msg}",
+            ),
+            other => panic!("expected NotFound, got {other:?}"),
+        }
+    }
+
+    #[sqlx::test]
+    async fn record_review_reason_does_not_touch_status(pool: PgPool) {
+        let (subscription_id, _) = seed_pending_subscription(&pool).await;
+        let mut conn = pool.acquire().await.expect("acquire connection");
+        let attempt = make_attempt(&mut conn, subscription_id).await;
+
+        // Move out of pending first — that's where this will really be used.
+        transition_attempt_status(&mut conn, attempt.id, PaymentStatus::Unknown)
+            .await
+            .expect("pending -> unknown");
+
+        record_review_reason(&mut conn, attempt.id, ReviewReason::LateSuccessAfterFailure)
+            .await
+            .expect("record reason on an unknown attempt");
+
+        let status: PaymentStatus = sqlx::query_scalar!(
+            r#"SELECT status AS "status: PaymentStatus"
+                 FROM payment_attempts WHERE id = $1"#,
+            attempt.id,
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("fetch status");
+
+        assert_eq!(
+            status,
+            PaymentStatus::Unknown,
+            "recording a reason must not move status",
+        );
     }
 }
