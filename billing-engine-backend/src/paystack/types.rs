@@ -48,7 +48,7 @@ pub struct VerifyTransactionData {
     pub metadata: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq, Clone)]
+#[derive(Debug, Deserialize, PartialEq, Eq, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum TransactionStatus {
     Success,

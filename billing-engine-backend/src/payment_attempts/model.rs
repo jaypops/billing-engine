@@ -60,6 +60,7 @@ pub enum ReviewReason {
     ReferenceMismatch,
     SubscriptionNotPending,
     LateSuccessAfterFailure,
+    NoReusableAuthorization,
 }
 
 impl ReviewReason {
@@ -70,6 +71,7 @@ impl ReviewReason {
             Self::ReferenceMismatch => "reference_mismatch",
             Self::SubscriptionNotPending => "subscription_not_pending",
             Self::LateSuccessAfterFailure => "late_success_after_failure",
+            Self::NoReusableAuthorization => "no_reusable_authorization",
         }
     }
 }
@@ -93,7 +95,10 @@ mod tests {
         ] {
             let json = serde_json::to_string(&status).expect("serialize status");
             assert_eq!(json, format!("\"{}\"", status.as_str()));
-            assert!(allowed.contains(&status.as_str()), "{status:?} not in CHECK");
+            assert!(
+                allowed.contains(&status.as_str()),
+                "{status:?} not in CHECK"
+            );
         }
     }
 
@@ -122,7 +127,7 @@ mod tests {
 
     // --- ReviewReason ------------------------------------------------------
 
-    fn all_review_reasons() -> [ReviewReason; 5] {
+    fn all_review_reasons() -> [ReviewReason; 6] {
         use ReviewReason::*;
         let _exhaustive = |r: ReviewReason| match r {
             AmountMismatch => (),
@@ -130,6 +135,7 @@ mod tests {
             ReferenceMismatch => (),
             SubscriptionNotPending => (),
             LateSuccessAfterFailure => (),
+            NoReusableAuthorization => (),
         };
         [
             AmountMismatch,
@@ -137,6 +143,7 @@ mod tests {
             ReferenceMismatch,
             SubscriptionNotPending,
             LateSuccessAfterFailure,
+            NoReusableAuthorization,
         ]
     }
 

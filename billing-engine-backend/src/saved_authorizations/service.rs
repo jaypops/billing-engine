@@ -217,6 +217,7 @@ pub(crate) async fn save_authorization(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{make_attempt, seed_pending_subscription};
 
     // --- 1. associated_data -------------------------------------------------
 
@@ -315,5 +316,142 @@ mod tests {
     #[test]
     fn all_none_stays_none() {
         assert_eq!(clean(None, None, None), CleanedCardFields::default());
+    }
+
+    // --- 3/4. save_authorization + fetch_by_attempt_id ---------------------
+
+    fn test_key() -> Key {
+        Key::new(&[0x42; 32]).unwrap()
+    }
+
+    #[sqlx::test]
+    async fn save_then_fetch_decrypts_to_original_code(pool: sqlx::PgPool) {
+        let mut conn = pool.acquire().await.unwrap();
+
+        let (subscription_id, _) = seed_pending_subscription(&pool).await;
+        let attempt = make_attempt(&mut conn, subscription_id).await;
+
+        let key = test_key();
+        let storable = StorableAuthorization {
+            code: "AUTH_test_code_123".to_string(),
+            last4: Some("4242".to_string()),
+            exp_month: Some("12".to_string()),
+            exp_year: Some("2030".to_string()),
+            brand: Some("visa".to_string()),
+        };
+
+        let outcome = save_authorization(&mut conn, attempt.id, &storable, &key)
+            .await
+            .expect("save should succeed");
+        assert_eq!(outcome, SaveOutcome::Saved);
+
+        let saved = fetch_by_attempt_id(&mut conn, attempt.id)
+            .await
+            .expect("fetch should succeed")
+            .expect("row should exist");
+
+        // Ciphertext is not the plaintext.
+        assert_ne!(saved.ciphertext, storable.code.as_bytes());
+
+        // Decrypting with the attempt's AAD returns the original code.
+        let aad = associated_data(attempt.id);
+        let encrypted = saved
+            .to_encrypted_value()
+            .expect("row should convert to EncryptedValue");
+        let plaintext = crypto::decrypt(&key, &encrypted, &aad).expect("decrypt should succeed");
+        assert_eq!(plaintext, storable.code);
+
+        // The cleaner's output actually reached the database.
+        assert_eq!(saved.card_last_four.as_deref(), Some("4242"));
+        assert_eq!(saved.card_expiry_month, Some(12));
+        assert_eq!(saved.card_expiry_year, Some(2030));
+
+        // customer_id came from the subscription's customer, not a caller.
+        let expected_customer: Uuid = sqlx::query_scalar!(
+            r#"
+            SELECT c.id
+            FROM subscriptions s
+            JOIN customers c ON c.id = s.customer_id
+            WHERE s.id = $1
+            "#,
+            subscription_id
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(saved.customer_id, expected_customer);
+    }
+
+    #[sqlx::test]
+    async fn second_save_is_already_saved(pool: sqlx::PgPool) {
+        let mut conn = pool.acquire().await.unwrap();
+
+        let (subscription_id, _) = seed_pending_subscription(&pool).await;
+        let attempt = make_attempt(&mut conn, subscription_id).await;
+
+        let key = test_key();
+        let storable = StorableAuthorization {
+            code: "AUTH_once".to_string(),
+            last4: Some("4242".to_string()),
+            exp_month: Some("12".to_string()),
+            exp_year: Some("2030".to_string()),
+            brand: Some("visa".to_string()),
+        };
+
+        let first = save_authorization(&mut conn, attempt.id, &storable, &key)
+            .await
+            .expect("first save should succeed");
+        assert_eq!(first, SaveOutcome::Saved);
+
+        let before = fetch_by_attempt_id(&mut conn, attempt.id)
+            .await
+            .unwrap()
+            .expect("row should exist after first save");
+
+        // Second save, same attempt.
+        let second = save_authorization(&mut conn, attempt.id, &storable, &key)
+            .await
+            .expect("second save should not error");
+        assert_eq!(second, SaveOutcome::AlreadySaved);
+
+        // Still exactly one row.
+        let count: i64 = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "count!" FROM saved_authorizations WHERE payment_attempt_id = $1"#,
+            attempt.id
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(count, 1);
+
+        // ...and the first row was not overwritten.
+        let after = fetch_by_attempt_id(&mut conn, attempt.id)
+            .await
+            .unwrap()
+            .expect("row should still exist");
+        assert_eq!(after.ciphertext, before.ciphertext);
+        assert_eq!(after.nonce, before.nonce);
+    }
+
+    #[sqlx::test]
+    async fn save_missing_attempt_is_not_found(pool: sqlx::PgPool) {
+        let mut conn = pool.acquire().await.unwrap();
+
+        let key = test_key();
+        let missing = Uuid::now_v7();
+
+        let storable = StorableAuthorization {
+            code: "AUTH_ghost".to_string(),
+            last4: Some("4242".to_string()),
+            exp_month: Some("12".to_string()),
+            exp_year: Some("2030".to_string()),
+            brand: Some("visa".to_string()),
+        };
+
+        let err = save_authorization(&mut conn, missing, &storable, &key)
+            .await
+            .expect_err("save for missing attempt should fail");
+
+        assert!(matches!(err, AppError::NotFound(_)));
     }
 }
