@@ -23,7 +23,7 @@ pub enum SettleOutcome {
 /// matches (reference, amount, currency, status).
 ///
 /// **Internal write. Does not check ownership and does not open or commit a
-/// transaction** — the caller owns begin/commit, and this runs only after the
+/// transaction.** The caller owns begin/commit, and this runs only after the
 /// attempt has been confirmed paid. Same warning as `transition_attempt_status`.
 pub async fn settle(
     conn: &mut PgConnection,
@@ -47,7 +47,7 @@ pub async fn settle(
     .rows_affected();
 
     if claimed == 0 {
-        // Re-query to distinguish the three cases, typed as PaymentStatus.
+        // Re-query to classify why nothing was claimed.
         let status: Option<PaymentStatus> = sqlx::query_scalar!(
             r#"SELECT status AS "status: PaymentStatus" FROM payment_attempts WHERE id = $1"#,
             attempt_id
@@ -69,17 +69,12 @@ pub async fn settle(
         };
     }
 
-    // 2. SAVE the authorization (before the subscription check, on purpose:
-    //    a paid customer's card is kept even if the subscription was canceled).
-    let mut no_authorization = false;
-    match authorization {
-        Some(auth) => {
-            // Saved and AlreadySaved are both fine here.
-            let _ = save_authorization(conn, attempt_id, auth, key).await?;
-        }
-        None => {
-            no_authorization = true;
-        }
+    // 2. SAVE the authorization. This happens before the subscription check on
+    //    purpose: a paying customer's card is kept even if the subscription was
+    //    canceled. Saved and AlreadySaved are both fine here.
+    let no_authorization = authorization.is_none();
+    if let Some(auth) = authorization {
+        let _ = save_authorization(&mut *conn, attempt_id, auth, key).await?;
     }
 
     // 3. LOCK the subscription row and read its status.
@@ -98,21 +93,14 @@ pub async fn settle(
 
     // 4. BRANCH on the subscription status.
     if subscription.status != SubscriptionStatus::Pending {
-        // First reason wins: record only the subscription reason...
-        record_review_reason(conn, attempt_id, ReviewReason::SubscriptionNotPending).await?;
-        // ...but log the second one too (the "log the second one" rule).
-        if no_authorization {
-            tracing::warn!(
-                attempt_id = %attempt_id,
-                subscription_id = %subscription.id,
-                status = ?subscription.status,
-                "also no reusable authorization; subscription not pending takes precedence"
-            );
-        }
+        // First reason wins, so only the subscription reason is recorded.
+        // A missing authorization is still visible in the log.
+        record_review_reason(&mut *conn, attempt_id, ReviewReason::SubscriptionNotPending).await?;
         tracing::warn!(
             attempt_id = %attempt_id,
             subscription_id = %subscription.id,
             status = ?subscription.status,
+            also_no_authorization = no_authorization,
             "paid attempt but subscription not pending; recorded review reason"
         );
         return Ok(SettleOutcome::PaidNotActivated(
@@ -120,11 +108,11 @@ pub async fn settle(
         ));
     }
 
-    SubscriptionService::activate_pending(conn, subscription.id, None, now).await?;
+    SubscriptionService::activate_pending(&mut *conn, subscription.id, None, now).await?;
 
     // 5. FLAG a missing authorization (only reached after activation).
     if no_authorization {
-        record_review_reason(conn, attempt_id, ReviewReason::NoReusableAuthorization).await?;
+        record_review_reason(&mut *conn, attempt_id, ReviewReason::NoReusableAuthorization).await?;
         tracing::error!(
             attempt_id = %attempt_id,
             subscription_id = %subscription.id,
@@ -138,12 +126,9 @@ pub async fn settle(
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
     use sqlx::PgPool;
 
     use super::*;
-    use crate::crypto::Key;
-    use crate::paystack::types::StorableAuthorization;
     use crate::saved_authorizations::service::fetch_by_attempt_id;
     use crate::test_support::{make_attempt, seed_pending_subscription};
 
@@ -160,24 +145,21 @@ mod tests {
             exp_year: Some("2030".to_string()),
         }
     }
-    #[sqlx::test]
-    async fn settle_happy_path(pool: PgPool) {
-        let (subscription_id, _user_id) = seed_pending_subscription(&pool).await;
-        let mut tx = pool.begin().await.unwrap();
 
-        let attempt = make_attempt(&mut *tx, subscription_id).await;
-
-        let outcome = settle(
-            &mut *tx,
-            attempt.id,
-            Some(&storable()),
-            &test_key(),
-            Utc::now(),
+    async fn sub_status(conn: &mut PgConnection, subscription_id: Uuid) -> SubscriptionStatus {
+        sqlx::query_scalar!(
+            r#"SELECT status AS "status: SubscriptionStatus" FROM subscriptions WHERE id = $1"#,
+            subscription_id,
         )
+        .fetch_one(conn)
         .await
-        .unwrap();
-        assert_eq!(outcome, SettleOutcome::Activated);
+        .unwrap()
+    }
 
+    async fn attempt_state(
+        conn: &mut PgConnection,
+        attempt_id: Uuid,
+    ) -> (PaymentStatus, Option<ReviewReason>) {
         let row = sqlx::query!(
             r#"
             SELECT status AS "status: PaymentStatus",
@@ -185,25 +167,36 @@ mod tests {
             FROM payment_attempts
             WHERE id = $1
             "#,
-            attempt.id,
+            attempt_id,
         )
-        .fetch_one(&mut *tx)
+        .fetch_one(conn)
         .await
         .unwrap();
-        assert_eq!(row.status, PaymentStatus::Success);
-        assert_eq!(row.review_reason, None);
+        (row.status, row.review_reason)
+    }
+
+    #[sqlx::test]
+    async fn settle_happy_path(pool: PgPool) {
+        let (subscription_id, _user_id) = seed_pending_subscription(&pool).await;
+        let mut tx = pool.begin().await.unwrap();
+        let attempt = make_attempt(&mut *tx, subscription_id).await;
+
+        let outcome = settle(&mut *tx, attempt.id, Some(&storable()), &test_key(), Utc::now())
+            .await
+            .unwrap();
+        assert_eq!(outcome, SettleOutcome::Activated);
+
+        let (status, reason) = attempt_state(&mut *tx, attempt.id).await;
+        assert_eq!(status, PaymentStatus::Success);
+        assert_eq!(reason, None);
 
         let auth_row = fetch_by_attempt_id(&mut *tx, attempt.id).await.unwrap();
         assert!(auth_row.is_some(), "expected a saved authorization row");
 
-        let sub_status: SubscriptionStatus = sqlx::query_scalar!(
-            r#"SELECT status AS "status: SubscriptionStatus" FROM subscriptions WHERE id = $1"#,
-            subscription_id,
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
-        assert_eq!(sub_status, SubscriptionStatus::Active);
+        assert_eq!(
+            sub_status(&mut *tx, subscription_id).await,
+            SubscriptionStatus::Active
+        );
 
         tx.commit().await.unwrap();
     }
@@ -212,29 +205,27 @@ mod tests {
     async fn settle_twice_is_idempotent(pool: PgPool) {
         let (subscription_id, _user_id) = seed_pending_subscription(&pool).await;
         let mut tx = pool.begin().await.unwrap();
-
         let attempt = make_attempt(&mut *tx, subscription_id).await;
 
-        let first = settle(
-            &mut *tx,
-            attempt.id,
-            Some(&storable()),
-            &test_key(),
-            Utc::now(),
-        )
-        .await
-        .unwrap();
+        let first = settle(&mut *tx, attempt.id, Some(&storable()), &test_key(), Utc::now())
+            .await
+            .unwrap();
         assert_eq!(first, SettleOutcome::Activated);
 
-        let second = settle(
-            &mut *tx,
-            attempt.id,
-            Some(&storable()),
-            &test_key(),
-            Utc::now(),
+        let before = sqlx::query!(
+            r#"
+            SELECT period_number, current_period_start, current_period_end
+            FROM subscriptions WHERE id = $1
+            "#,
+            subscription_id,
         )
+        .fetch_one(&mut *tx)
         .await
         .unwrap();
+
+        let second = settle(&mut *tx, attempt.id, Some(&storable()), &test_key(), Utc::now())
+            .await
+            .unwrap();
         assert_eq!(second, SettleOutcome::AlreadySettled);
 
         let auth_count = sqlx::query!(
@@ -247,14 +238,19 @@ mod tests {
         .count;
         assert_eq!(auth_count, 1, "authorization should not be saved twice");
 
-        let period_number: i32 = sqlx::query_scalar!(
-            r#"SELECT period_number FROM subscriptions WHERE id = $1"#,
+        let after = sqlx::query!(
+            r#"
+            SELECT period_number, current_period_start, current_period_end
+            FROM subscriptions WHERE id = $1
+            "#,
             subscription_id,
         )
         .fetch_one(&mut *tx)
         .await
         .unwrap();
-        assert_eq!(period_number, 1, "subscription must not be activated twice");
+        assert_eq!(after.period_number, before.period_number);
+        assert_eq!(after.current_period_start, before.current_period_start);
+        assert_eq!(after.current_period_end, before.current_period_end);
 
         tx.commit().await.unwrap();
     }
@@ -263,7 +259,6 @@ mod tests {
     async fn settle_canceled_subscription_keeps_card(pool: PgPool) {
         let (subscription_id, _user_id) = seed_pending_subscription(&pool).await;
         let mut tx = pool.begin().await.unwrap();
-
         let attempt = make_attempt(&mut *tx, subscription_id).await;
 
         sqlx::query!(
@@ -274,37 +269,17 @@ mod tests {
         .await
         .unwrap();
 
-        let outcome = settle(
-            &mut *tx,
-            attempt.id,
-            Some(&storable()),
-            &test_key(),
-            Utc::now(),
-        )
-        .await
-        .unwrap();
+        let outcome = settle(&mut *tx, attempt.id, Some(&storable()), &test_key(), Utc::now())
+            .await
+            .unwrap();
         assert_eq!(
             outcome,
             SettleOutcome::PaidNotActivated(ReviewReason::SubscriptionNotPending)
         );
 
-        let row = sqlx::query!(
-            r#"
-            SELECT status AS "status: PaymentStatus",
-                   review_reason AS "review_reason: ReviewReason"
-            FROM payment_attempts
-            WHERE id = $1
-            "#,
-            attempt.id,
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
-        assert_eq!(row.status, PaymentStatus::Success);
-        assert_eq!(
-            row.review_reason,
-            Some(ReviewReason::SubscriptionNotPending)
-        );
+        let (status, reason) = attempt_state(&mut *tx, attempt.id).await;
+        assert_eq!(status, PaymentStatus::Success);
+        assert_eq!(reason, Some(ReviewReason::SubscriptionNotPending));
 
         let auth_row = fetch_by_attempt_id(&mut *tx, attempt.id).await.unwrap();
         assert!(
@@ -312,14 +287,10 @@ mod tests {
             "paid customer's authorization should be kept"
         );
 
-        let sub_status: SubscriptionStatus = sqlx::query_scalar!(
-            r#"SELECT status AS "status: SubscriptionStatus" FROM subscriptions WHERE id = $1"#,
-            subscription_id,
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
-        assert_eq!(sub_status, SubscriptionStatus::Canceled);
+        assert_eq!(
+            sub_status(&mut *tx, subscription_id).await,
+            SubscriptionStatus::Canceled
+        );
 
         tx.commit().await.unwrap();
     }
@@ -328,7 +299,6 @@ mod tests {
     async fn settle_without_authorization_activates_and_flags_review(pool: PgPool) {
         let (subscription_id, _user_id) = seed_pending_subscription(&pool).await;
         let mut tx = pool.begin().await.unwrap();
-
         let attempt = make_attempt(&mut *tx, subscription_id).await;
 
         let outcome = settle(&mut *tx, attempt.id, None, &test_key(), Utc::now())
@@ -336,14 +306,10 @@ mod tests {
             .unwrap();
         assert_eq!(outcome, SettleOutcome::ActivatedWithoutAuthorization);
 
-        let sub_status: SubscriptionStatus = sqlx::query_scalar!(
-            r#"SELECT status AS "status: SubscriptionStatus" FROM subscriptions WHERE id = $1"#,
-            subscription_id,
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
-        assert_eq!(sub_status, SubscriptionStatus::Active);
+        assert_eq!(
+            sub_status(&mut *tx, subscription_id).await,
+            SubscriptionStatus::Active
+        );
 
         let auth_row = fetch_by_attempt_id(&mut *tx, attempt.id).await.unwrap();
         assert!(
@@ -351,15 +317,52 @@ mod tests {
             "no authorization should exist when none was provided"
         );
 
-        let review_reason: Option<ReviewReason> = sqlx::query_scalar!(
-            r#"SELECT review_reason AS "review_reason: ReviewReason" FROM payment_attempts WHERE id = $1"#,
-            attempt.id,
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
-        assert_eq!(review_reason, Some(ReviewReason::NoReusableAuthorization));
+        let (status, reason) = attempt_state(&mut *tx, attempt.id).await;
+        assert_eq!(status, PaymentStatus::Success);
+        assert_eq!(reason, Some(ReviewReason::NoReusableAuthorization));
 
         tx.commit().await.unwrap();
+    }
+
+    #[sqlx::test]
+    async fn settle_on_failed_attempt_is_a_conflict(pool: PgPool) {
+        let (subscription_id, _user_id) = seed_pending_subscription(&pool).await;
+        let mut tx = pool.begin().await.unwrap();
+        let attempt = make_attempt(&mut *tx, subscription_id).await;
+
+        sqlx::query!(
+            r#"UPDATE payment_attempts SET status = 'failed' WHERE id = $1"#,
+            attempt.id,
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+        let result = settle(&mut *tx, attempt.id, Some(&storable()), &test_key(), Utc::now()).await;
+        assert!(matches!(result, Err(AppError::Conflict(_))));
+
+        // Nothing was claimed, saved or activated.
+        let (status, _) = attempt_state(&mut *tx, attempt.id).await;
+        assert_eq!(status, PaymentStatus::Failed);
+        assert!(fetch_by_attempt_id(&mut *tx, attempt.id).await.unwrap().is_none());
+        assert_eq!(
+            sub_status(&mut *tx, subscription_id).await,
+            SubscriptionStatus::Pending
+        );
+    }
+
+    #[sqlx::test]
+    async fn settle_on_missing_attempt_is_not_found(pool: PgPool) {
+        let mut tx = pool.begin().await.unwrap();
+
+        let result = settle(
+            &mut *tx,
+            Uuid::now_v7(),
+            Some(&storable()),
+            &test_key(),
+            Utc::now(),
+        )
+        .await;
+        assert!(matches!(result, Err(AppError::NotFound(_))));
     }
 }
