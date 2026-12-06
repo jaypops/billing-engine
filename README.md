@@ -5,7 +5,7 @@ A subscription billing engine with a Rust (Axum) API and a Next.js frontend. It 
 ## Features
 
 - User authentication: sign up, sign in, email verification, forgot and reset password
-- Google sign-in (coming soon)
+- Google sign-in
 - Subscription management
 - Payment processing and payment attempt tracking via Paystack
 - Saved payment authorizations
