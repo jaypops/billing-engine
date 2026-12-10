@@ -12,6 +12,7 @@ pub const CURRENT_KEY_VERSION: i16 = 1;
 ///
 /// `Debug` is implemented by hand and redacts the bytes, so the key can't
 /// leak into logs or error output.
+#[derive(Clone)]
 pub struct Key([u8; KEY_LEN]);
 
 impl Key {
