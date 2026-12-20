@@ -1,18 +1,24 @@
 use axum::{Json, extract::State, http::StatusCode};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 use utoipa::ToSchema;
-use uuid::Uuid;
 
 use crate::{
     auth::{
         CurrentUser,
+        client_ip::ClientIp,
         extractor::AuthUser,
+        flows::{self, deliver_in_background},
         password::{hash_password, verify_password},
+        rate_limit::{self, Action},
         session::{create_session, delete_session},
     },
     error::AppError,
     state::AppState,
 };
+
+// --- request and response types ---------------------------------------------
 
 #[derive(Deserialize, ToSchema)]
 pub struct SignupRequest {
@@ -32,8 +38,74 @@ pub struct AuthResponse {
     pub user: CurrentUser,
 }
 
+#[derive(Serialize, ToSchema)]
+pub struct MessageResponse {
+    pub message: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct VerifyEmailRequest {
+    pub email: String,
+    /// The 6-digit code from the email.
+    pub code: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct ResendVerificationRequest {
+    pub email: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct ForgotPasswordRequest {
+    pub email: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct ResetPasswordRequest {
+    pub email: String,
+    /// The 6-digit code from the email.
+    pub code: String,
+    pub new_password: String,
+}
+
+// --- constants and helpers ----------------------------------------------------
+
 const MIN_PASSWORD_LEN: usize = 8;
 const MAX_PASSWORD_LEN: usize = 128;
+
+const SIGNUP_MESSAGE: &str = "If this email can be registered, we have sent a 6-digit code to it. \
+                              Enter it to verify your email.";
+const RESEND_MESSAGE: &str = "If this account needs verification, we have sent a new code. \
+                              You can request one every 60 seconds.";
+const FORGOT_MESSAGE: &str = "If an account exists for this email, we have sent a 6-digit code to it. \
+                              You can request one every 60 seconds.";
+
+fn validate_password(password: &str) -> Result<(), AppError> {
+    let len = password.chars().count();
+    if len < MIN_PASSWORD_LEN {
+        return Err(AppError::Validation(format!(
+            "password must be at least {MIN_PASSWORD_LEN} characters"
+        )));
+    }
+    if len > MAX_PASSWORD_LEN {
+        return Err(AppError::Validation(format!(
+            "password must be at most {MAX_PASSWORD_LEN} characters"
+        )));
+    }
+    Ok(())
+}
+
+/// Verified against when the email is unknown, so "no such user" costs as
+/// much as "wrong password". Built once with the same settings as real hashes.
+static DUMMY_HASH: OnceLock<String> = OnceLock::new();
+
+fn dummy_hash() -> &'static str {
+    DUMMY_HASH.get_or_init(|| {
+        hash_password("dummy-password-for-timing").expect("dummy hash should build")
+    })
+}
+
+// --- signup and email verification ----------------------------------------------
 
 #[utoipa::path(
     post,
@@ -41,68 +113,118 @@ const MAX_PASSWORD_LEN: usize = 128;
     tag = "auth",
     request_body = SignupRequest,
     responses(
-        (status = 201, description = "Account created", body = AuthResponse),
+        (status = 202, description = "Check your email for a code", body = MessageResponse),
         (status = 400, description = "Validation error"),
-        (status = 409, description = "Email already registered"),
+        (status = 429, description = "Too many requests"),
     )
 )]
 pub async fn signup(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     Json(body): Json<SignupRequest>,
-) -> Result<(StatusCode, Json<AuthResponse>), AppError> {
-    let email = body.email.trim().to_lowercase();
+) -> Result<(StatusCode, Json<MessageResponse>), AppError> {
+    let email = flows::normalize_email(&body.email)?;
+    rate_limit::check(&state.db, Action::Signup, ip, Some(&email), Utc::now()).await?;
+    validate_password(&body.password)?;
 
-    if email.is_empty() || !email.contains('@') {
-        return Err(AppError::Validation("invalid email".into()));
-    }
-
-    let password_len = body.password.chars().count();
-    if password_len < MIN_PASSWORD_LEN {
-        return Err(AppError::Validation(format!(
-            "password must be at least {} characters",
-            MIN_PASSWORD_LEN
-        )));
-    }
-    if password_len > MAX_PASSWORD_LEN {
-        return Err(AppError::Validation(format!(
-            "password must be at most {} characters",
-            MAX_PASSWORD_LEN
-        )));
-    }
-
+    // Hash even when the email turns out to be taken, so both cases cost the same.
     let password = body.password;
     let password_hash = tokio::task::spawn_blocking(move || hash_password(&password))
         .await
         .map_err(|e| AppError::Internal(e.to_string()))??;
 
-    let user_id = Uuid::now_v7();
-
-    let row = sqlx::query_as!(
-        CurrentUser,
-        r#"
-        INSERT INTO users (id, email, password_hash, is_admin)
-        VALUES ($1, $2, $3, FALSE)
-        RETURNING id, email, is_admin
-        "#,
-        user_id,
-        email,
-        password_hash,
+    let outbound = flows::register(
+        &state.db,
+        &state.config.code_key,
+        &email,
+        &password_hash,
+        Utc::now(),
     )
-    .fetch_one(&state.db)
-    .await;
+    .await?;
+    deliver_in_background(state.mailer.clone(), outbound);
 
-    let user = match row {
-        Ok(u) => u,
-        Err(sqlx::Error::Database(db)) if db.is_unique_violation() => {
-            return Err(AppError::Conflict("email already registered".into()));
-        }
-        Err(e) => return Err(e.into()),
-    };
-
-    let token = create_session(&state.db, user.id).await?;
-
-    Ok((StatusCode::CREATED, Json(AuthResponse { user, token })))
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(MessageResponse {
+            message: SIGNUP_MESSAGE.into(),
+        }),
+    ))
 }
+
+#[utoipa::path(
+    post,
+    path = "/auth/verify-email",
+    tag = "auth",
+    request_body = VerifyEmailRequest,
+    responses(
+        (status = 200, description = "Email verified", body = MessageResponse),
+        (status = 400, description = "Invalid or expired code"),
+        (status = 429, description = "Too many requests"),
+    )
+)]
+pub async fn verify_email(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Json(req): Json<VerifyEmailRequest>,
+) -> Result<Json<MessageResponse>, AppError> {
+    let email = flows::normalize_email(&req.email)?;
+    rate_limit::check(&state.db, Action::VerifyEmail, ip, Some(&email), Utc::now()).await?;
+
+    flows::verify_email(
+        &state.db,
+        &state.config.code_key,
+        &email,
+        req.code.trim(),
+        Utc::now(),
+    )
+    .await?;
+
+    Ok(Json(MessageResponse {
+        message: "Email verified. You can now log in.".into(),
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/auth/resend-verification",
+    tag = "auth",
+    request_body = ResendVerificationRequest,
+    responses(
+        (status = 202, description = "Always the same answer", body = MessageResponse),
+        (status = 400, description = "Validation error"),
+        (status = 429, description = "Too many requests"),
+    )
+)]
+pub async fn resend_verification(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Json(req): Json<ResendVerificationRequest>,
+) -> Result<(StatusCode, Json<MessageResponse>), AppError> {
+    let email = flows::normalize_email(&req.email)?;
+    rate_limit::check(
+        &state.db,
+        Action::ResendVerification,
+        ip,
+        Some(&email),
+        Utc::now(),
+    )
+    .await?;
+
+    if let Some(outbound) =
+        flows::resend_verification(&state.db, &state.config.code_key, &email, Utc::now()).await?
+    {
+        deliver_in_background(state.mailer.clone(), outbound);
+    }
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(MessageResponse {
+            message: RESEND_MESSAGE.into(),
+        }),
+    ))
+}
+
+// --- login and logout -----------------------------------------------------------
 
 #[utoipa::path(
     post,
@@ -111,22 +233,26 @@ pub async fn signup(
     request_body = LoginRequest,
     responses(
         (status = 200, body = AuthResponse),
-        (status = 401, description = "Invalid credentials")
+        (status = 401, description = "Invalid credentials"),
+        (status = 403, description = "Email not verified"),
+        (status = 429, description = "Too many requests"),
     )
 )]
 pub async fn login(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     Json(req): Json<LoginRequest>,
 ) -> Result<Json<AuthResponse>, AppError> {
     let email = req.email.trim().to_lowercase();
+    rate_limit::check(&state.db, Action::Login, ip, Some(&email), Utc::now()).await?;
 
     if req.password.chars().count() > MAX_PASSWORD_LEN {
         return Err(AppError::Unauthorized("invalid credentials".into()));
     }
 
-    let row = sqlx::query!(
+    let user = sqlx::query!(
         r#"
-        SELECT id, email, is_admin, password_hash
+        SELECT id, email, is_admin, password_hash, email_verified_at
         FROM users
         WHERE email = $1
         "#,
@@ -135,19 +261,23 @@ pub async fn login(
     .fetch_optional(&state.db)
     .await?;
 
-    let Some(user) = row else {
-        return Err(AppError::Unauthorized("invalid credentials".into()));
+    // Always run one argon2 verification, against a dummy hash if there is no user.
+    let hash = match &user {
+        Some(u) => u.password_hash.clone(),
+        None => dummy_hash().to_string(),
     };
-
     let password = req.password;
-    let hash = user.password_hash;
-
     let valid = tokio::task::spawn_blocking(move || verify_password(&password, &hash))
         .await
         .map_err(|e| AppError::Internal(e.to_string()))??;
 
-    if !valid {
+    let Some(user) = user.filter(|_| valid) else {
         return Err(AppError::Unauthorized("invalid credentials".into()));
+    };
+
+    // Only after the password is right, so this reveals nothing to a stranger.
+    if user.email_verified_at.is_none() {
+        return Err(AppError::Forbidden("email not verified".into()));
     }
 
     let token = create_session(&state.db, user.id).await?;
@@ -179,7 +309,7 @@ pub async fn logout(State(state): State<AppState>, auth: AuthUser) -> Result<Sta
 }
 
 #[utoipa::path(
-    post,
+    get,
     path = "/auth/me",
     tag = "auth",
     security(
@@ -192,4 +322,95 @@ pub async fn logout(State(state): State<AppState>, auth: AuthUser) -> Result<Sta
 )]
 pub async fn me(auth: AuthUser) -> Json<CurrentUser> {
     Json(auth.user)
+}
+
+// --- forgotten password ----------------------------------------------------------
+
+#[utoipa::path(
+    post,
+    path = "/auth/forgot-password",
+    tag = "auth",
+    request_body = ForgotPasswordRequest,
+    responses(
+        (status = 202, description = "Always the same answer", body = MessageResponse),
+        (status = 400, description = "Validation error"),
+        (status = 429, description = "Too many requests"),
+    )
+)]
+pub async fn forgot_password(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Json(req): Json<ForgotPasswordRequest>,
+) -> Result<(StatusCode, Json<MessageResponse>), AppError> {
+    let email = flows::normalize_email(&req.email)?;
+    rate_limit::check(
+        &state.db,
+        Action::ForgotPassword,
+        ip,
+        Some(&email),
+        Utc::now(),
+    )
+    .await?;
+
+    if let Some(outbound) =
+        flows::forgot_password(&state.db, &state.config.code_key, &email, Utc::now()).await?
+    {
+        deliver_in_background(state.mailer.clone(), outbound);
+    }
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(MessageResponse {
+            message: FORGOT_MESSAGE.into(),
+        }),
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/auth/reset-password",
+    tag = "auth",
+    request_body = ResetPasswordRequest,
+    responses(
+        (status = 200, description = "Password changed; all sessions revoked", body = MessageResponse),
+        (status = 400, description = "Invalid password or invalid/expired code"),
+        (status = 429, description = "Too many requests"),
+    )
+)]
+pub async fn reset_password(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Json(req): Json<ResetPasswordRequest>,
+) -> Result<Json<MessageResponse>, AppError> {
+    let email = flows::normalize_email(&req.email)?;
+    rate_limit::check(
+        &state.db,
+        Action::ResetPassword,
+        ip,
+        Some(&email),
+        Utc::now(),
+    )
+    .await?;
+    validate_password(&req.new_password)?;
+
+    // Hash for every request, before the code is checked, so the cost does
+    // not reveal whether the code was right.
+    let new_password = req.new_password;
+    let new_hash = tokio::task::spawn_blocking(move || hash_password(&new_password))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))??;
+
+    flows::reset_password(
+        &state.db,
+        &state.config.code_key,
+        &email,
+        req.code.trim(),
+        &new_hash,
+        Utc::now(),
+    )
+    .await?;
+
+    Ok(Json(MessageResponse {
+        message: "Password updated. Please log in with your new password.".into(),
+    }))
 }

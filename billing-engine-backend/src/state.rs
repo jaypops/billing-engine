@@ -1,9 +1,10 @@
-use crate::{config::Config, paystack::client::PaystackClient};
+use crate::{config::Config, mailer::Mailer, paystack::client::PaystackClient};
 use sqlx::PgPool;
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: Config,
-    pub db: PgPool,   
+    pub db: PgPool,
     pub paystack: PaystackClient,
+    pub mailer: Mailer,
 }

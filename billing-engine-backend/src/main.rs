@@ -4,16 +4,18 @@ use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitEx
 
 mod auth;
 mod config;
-mod error;
-mod money;
-mod test_support;
 mod crypto;
+mod error;
+mod mailer;
+mod money;
+mod payment_attempts;
 mod paystack;
 mod routes;
+mod saved_authorizations;
 mod state;
 mod subscription;
-mod payment_attempts;
-mod saved_authorizations;
+#[cfg(test)]
+mod test_support;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -35,11 +37,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     sqlx::migrate!().run(&pool).await?;
 
     let paystack_secret_key = config.paystack_secret_key.clone();
+    let mailer = mailer::Mailer::from_config(&config.mail);
+
+    // Remove rate-limit windows that can no longer matter. This moves to the
+    // job queue when there is one.
+    let purge_pool = pool.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            tick.tick().await;
+            match auth::rate_limit::purge_expired(&purge_pool, chrono::Utc::now()).await {
+                Ok(n) => tracing::debug!(removed = n, "purged old rate-limit windows"),
+                Err(err) => tracing::warn!(?err, "rate-limit purge failed"),
+            }
+        }
+    });
 
     let state = state::AppState {
         config,
         db: pool,
         paystack: PaystackClient::new(paystack_secret_key),
+        mailer,
     };
 
     let app = routes::app().with_state(state);
@@ -48,7 +66,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!("listening on {addr}");
 
-    axum::serve(listener, app).await?;
+    // Connection info is how the rate limiter learns the client's IP address.
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
 
     Ok(())
 }
