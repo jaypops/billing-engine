@@ -347,7 +347,7 @@ mod tests {
     }
 
     async fn password_hash_of(pool: &PgPool, email: &str) -> String {
-        sqlx::query_scalar!(r#"SELECT password_hash FROM users WHERE email = $1"#, email)
+        sqlx::query_scalar!(r#"SELECT password_hash AS "password_hash!" FROM users WHERE email = $1"#, email)
             .fetch_one(pool)
             .await
             .unwrap()
@@ -426,7 +426,7 @@ mod tests {
             .await
             .unwrap();
         let hash = sqlx::query_scalar!(
-            r#"SELECT password_hash FROM users WHERE email = 'dup@example.com'"#
+            r#"SELECT password_hash AS "password_hash!" FROM users WHERE email = 'dup@example.com'"#
         )
         .fetch_one(&pool)
         .await

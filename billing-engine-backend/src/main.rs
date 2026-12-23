@@ -38,6 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let paystack_secret_key = config.paystack_secret_key.clone();
     let mailer = mailer::Mailer::from_config(&config.mail);
+    let google = auth::google::GoogleVerifier::new(config.google_client_id.clone());
 
     // Remove rate-limit windows that can no longer matter. This moves to the
     // job queue when there is one.
@@ -58,6 +59,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         db: pool,
         paystack: PaystackClient::new(paystack_secret_key),
         mailer,
+        google,
     };
 
     let app = routes::app().with_state(state);

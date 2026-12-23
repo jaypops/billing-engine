@@ -7,4 +7,5 @@ pub struct AppState {
     pub db: PgPool,
     pub paystack: PaystackClient,
     pub mailer: Mailer,
+    pub google: crate::auth::google::GoogleVerifier,
 }

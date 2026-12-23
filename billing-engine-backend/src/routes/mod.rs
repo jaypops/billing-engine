@@ -42,6 +42,7 @@ pub fn app() -> axum::Router<AppState> {
         .routes(routes!(health::health))
         .routes(routes!(auth::signup))
         .routes(routes!(auth::login))
+        .routes(routes!(auth::google_login))
         .routes(routes!(auth::verify_email))
         .routes(routes!(auth::resend_verification))
         .routes(routes!(auth::forgot_password))

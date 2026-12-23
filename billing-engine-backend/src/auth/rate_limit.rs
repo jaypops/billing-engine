@@ -26,6 +26,7 @@ pub enum Action {
     ResendVerification,
     ForgotPassword,
     ResetPassword,
+    GoogleLogin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,13 +45,14 @@ const TEN_MINUTES: i64 = 10 * 60;
 const ONE_HOUR: i64 = 60 * 60;
 
 impl Action {
-    pub const ALL: [Action; 6] = [
+    pub const ALL: [Action; 7] = [
         Action::Login,
         Action::Signup,
         Action::VerifyEmail,
         Action::ResendVerification,
         Action::ForgotPassword,
         Action::ResetPassword,
+        Action::GoogleLogin,
     ];
 
     pub fn name(&self) -> &'static str {
@@ -61,6 +63,7 @@ impl Action {
             Action::ResendVerification => "resend_verification",
             Action::ForgotPassword => "forgot_password",
             Action::ResetPassword => "reset_password",
+            Action::GoogleLogin => "google_login",
         }
     }
 
@@ -94,6 +97,10 @@ impl Action {
                 per_ip: limit(20, ONE_HOUR),
                 per_email: limit(10, ONE_HOUR),
             },
+            Action::GoogleLogin => Policy {
+                per_ip: limit(30, TEN_MINUTES),
+                per_email: limit(10, TEN_MINUTES),
+            },
         }
     }
 }
@@ -121,7 +128,10 @@ pub async fn check(
                 retry_after = retry_after.max(Some(secs));
             }
         }
-        None => tracing::debug!(action = action.name(), "no client IP; skipping the IP limit"),
+        None => tracing::debug!(
+            action = action.name(),
+            "no client IP; skipping the IP limit"
+        ),
     }
 
     if let Some(email) = email {
@@ -289,14 +299,26 @@ mod tests {
         let max = Action::ForgotPassword.policy().per_email.max;
 
         for i in 0..max {
-            check(&pool, Action::ForgotPassword, None, Some("a@example.com"), now)
-                .await
-                .unwrap_or_else(|e| panic!("request {i} should pass: {e:?}"));
+            check(
+                &pool,
+                Action::ForgotPassword,
+                None,
+                Some("a@example.com"),
+                now,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("request {i} should pass: {e:?}"));
         }
 
-        let err = check(&pool, Action::ForgotPassword, None, Some("a@example.com"), now)
-            .await
-            .unwrap_err();
+        let err = check(
+            &pool,
+            Action::ForgotPassword,
+            None,
+            Some("a@example.com"),
+            now,
+        )
+        .await
+        .unwrap_err();
         match err {
             AppError::TooManyRequests(msg) => assert!(msg.contains("try again in"), "{msg}"),
             other => panic!("expected TooManyRequests, got {other:?}"),
@@ -308,12 +330,25 @@ mod tests {
         let now = Utc::now();
         let max = Action::ForgotPassword.policy().per_email.max;
         for _ in 0..=max {
-            let _ = check(&pool, Action::ForgotPassword, None, Some("a@example.com"), now).await;
+            let _ = check(
+                &pool,
+                Action::ForgotPassword,
+                None,
+                Some("a@example.com"),
+                now,
+            )
+            .await;
         }
 
-        check(&pool, Action::ForgotPassword, None, Some("b@example.com"), now)
-            .await
-            .expect("another email is unaffected");
+        check(
+            &pool,
+            Action::ForgotPassword,
+            None,
+            Some("b@example.com"),
+            now,
+        )
+        .await
+        .expect("another email is unaffected");
     }
 
     #[sqlx::test]
@@ -321,7 +356,14 @@ mod tests {
         let now = Utc::now();
         let max = Action::ForgotPassword.policy().per_email.max;
         for _ in 0..=max {
-            let _ = check(&pool, Action::ForgotPassword, None, Some("a@example.com"), now).await;
+            let _ = check(
+                &pool,
+                Action::ForgotPassword,
+                None,
+                Some("a@example.com"),
+                now,
+            )
+            .await;
         }
 
         check(&pool, Action::Login, None, Some("a@example.com"), now)
@@ -336,14 +378,26 @@ mod tests {
         let max = Action::ForgotPassword.policy().per_ip.max;
 
         for i in 0..max {
-            check(&pool, Action::ForgotPassword, Some(addr), Some(&format!("u{i}@example.com")), now)
-                .await
-                .unwrap_or_else(|e| panic!("request {i} should pass: {e:?}"));
+            check(
+                &pool,
+                Action::ForgotPassword,
+                Some(addr),
+                Some(&format!("u{i}@example.com")),
+                now,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("request {i} should pass: {e:?}"));
         }
 
-        let err = check(&pool, Action::ForgotPassword, Some(addr), Some("fresh@example.com"), now)
-            .await
-            .unwrap_err();
+        let err = check(
+            &pool,
+            Action::ForgotPassword,
+            Some(addr),
+            Some("fresh@example.com"),
+            now,
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, AppError::TooManyRequests(_)));
     }
 
@@ -352,27 +406,48 @@ mod tests {
         let now = Utc::now();
         let policy = Action::ForgotPassword.policy();
         for _ in 0..=policy.per_email.max {
-            let _ = check(&pool, Action::ForgotPassword, None, Some("a@example.com"), now).await;
+            let _ = check(
+                &pool,
+                Action::ForgotPassword,
+                None,
+                Some("a@example.com"),
+                now,
+            )
+            .await;
         }
 
         let next_window = now + Duration::seconds(policy.per_email.window_secs);
-        check(&pool, Action::ForgotPassword, None, Some("a@example.com"), next_window)
-            .await
-            .expect("the allowance resets with the window");
+        check(
+            &pool,
+            Action::ForgotPassword,
+            None,
+            Some("a@example.com"),
+            next_window,
+        )
+        .await
+        .expect("the allowance resets with the window");
     }
 
     #[sqlx::test]
     async fn no_identifiers_means_nothing_is_counted(pool: PgPool) {
-        check(&pool, Action::Login, None, None, Utc::now()).await.unwrap();
+        check(&pool, Action::Login, None, None, Utc::now())
+            .await
+            .unwrap();
         assert_eq!(rows(&pool).await, 0);
     }
 
     #[sqlx::test]
     async fn purge_removes_only_old_windows(pool: PgPool) {
         let now = Utc::now();
-        check(&pool, Action::Login, None, Some("old@example.com"), now - Duration::days(2))
-            .await
-            .unwrap();
+        check(
+            &pool,
+            Action::Login,
+            None,
+            Some("old@example.com"),
+            now - Duration::days(2),
+        )
+        .await
+        .unwrap();
         check(&pool, Action::Login, None, Some("new@example.com"), now)
             .await
             .unwrap();

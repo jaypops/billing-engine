@@ -1,3 +1,4 @@
+use crate::auth::social::{self, LinkOutcome};
 use axum::{Json, extract::State, http::StatusCode};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -68,6 +69,12 @@ pub struct ResetPasswordRequest {
     pub new_password: String,
 }
 
+#[derive(Deserialize, ToSchema)]
+pub struct GoogleLoginRequest {
+    /// The ID token ("credential") Google gave the browser.
+    pub credential: String,
+}
+
 // --- constants and helpers ----------------------------------------------------
 
 const MIN_PASSWORD_LEN: usize = 8;
@@ -103,6 +110,14 @@ fn dummy_hash() -> &'static str {
     DUMMY_HASH.get_or_init(|| {
         hash_password("dummy-password-for-timing").expect("dummy hash should build")
     })
+}
+
+/// The hash to verify against, and whether it belongs to a real password.
+fn hash_for_login(stored: Option<&str>) -> (String, bool) {
+    match stored {
+        Some(hash) => (hash.to_string(), true),
+        None => (dummy_hash().to_string(), false),
+    }
 }
 
 // --- signup and email verification ----------------------------------------------
@@ -261,17 +276,16 @@ pub async fn login(
     .fetch_optional(&state.db)
     .await?;
 
-    // Always run one argon2 verification, against a dummy hash if there is no user.
-    let hash = match &user {
-        Some(u) => u.password_hash.clone(),
-        None => dummy_hash().to_string(),
-    };
+    // Always run one argon2 verification. Unknown users and Google-only
+    // accounts (no password) are checked against a dummy hash and can never pass.
+    let (hash, has_real_hash) =
+        hash_for_login(user.as_ref().and_then(|u| u.password_hash.as_deref()));
     let password = req.password;
     let valid = tokio::task::spawn_blocking(move || verify_password(&password, &hash))
         .await
         .map_err(|e| AppError::Internal(e.to_string()))??;
 
-    let Some(user) = user.filter(|_| valid) else {
+    let Some(user) = user.filter(|_| valid && has_real_hash) else {
         return Err(AppError::Unauthorized("invalid credentials".into()));
     };
 
@@ -413,4 +427,57 @@ pub async fn reset_password(
     Ok(Json(MessageResponse {
         message: "Password updated. Please log in with your new password.".into(),
     }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/auth/google",
+    tag = "auth",
+    request_body = GoogleLoginRequest,
+    responses(
+        (status = 200, description = "Signed in", body = AuthResponse),
+        (status = 401, description = "Invalid Google credential, or unverified Google email"),
+        (status = 409, description = "Account already linked to a different Google account"),
+        (status = 429, description = "Too many requests"),
+    )
+)]
+pub async fn google_login(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Json(req): Json<GoogleLoginRequest>,
+) -> Result<Json<AuthResponse>, AppError> {
+    rate_limit::check(&state.db, Action::GoogleLogin, ip, None, Utc::now()).await?;
+
+    let credential = req.credential.trim();
+    if credential.is_empty() || credential.len() > 4096 {
+        return Err(AppError::Unauthorized("invalid Google credential".into()));
+    }
+
+    let identity = state.google.verify(credential).await?;
+    let login = social::login_with_google(&state.db, &identity, Utc::now()).await?;
+    tracing::info!(user_id = %login.user.id, outcome = ?login.outcome, "google sign-in");
+
+    let token = create_session(&state.db, login.user.id).await?;
+    Ok(Json(AuthResponse {
+        token,
+        user: login.user,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_password_is_never_a_real_hash() {
+        let (_, real) = hash_for_login(None);
+        assert!(!real, "Google-only and unknown users must never pass");
+    }
+
+    #[test]
+    fn a_stored_hash_is_used_as_it_is() {
+        let (hash, real) = hash_for_login(Some("stored-hash"));
+        assert_eq!(hash, "stored-hash");
+        assert!(real);
+    }
 }

@@ -17,6 +17,7 @@ pub struct Config {
     pub code_key: CodeKey,
     pub mail: MailConfig,
     pub client_ip_header: Option<String>,
+    pub google_client_id: String,
 }
 
 const DEFAULT_PORT: u16 = 3000;
@@ -34,6 +35,7 @@ impl Config {
         let paystack_secret_key = read_required("PAYSTACK_SECRET_KEY");
         let encryption_key = decode_key(&read_required(ENCRYPTION_KEY_VAR));
         let code_key = decode_code_key(&read_required(CODE_KEY_VAR));
+        let google_client_id = parse_google_client_id(&read_required("GOOGLE_CLIENT_ID"));
         let mail = mail_config_from(
             std::env::var("MAILER").ok().as_deref(),
             std::env::var("APP_ENV").ok().as_deref(),
@@ -51,7 +53,8 @@ impl Config {
             encryption_key,
             code_key,
             mail,
-            client_ip_header
+            client_ip_header,
+            google_client_id,
         }
     }
 }
@@ -88,6 +91,15 @@ fn mail_config_from(
         }
         other => panic!("MAILER must be 'plunk' or 'log', got '{other}'"),
     }
+}
+
+fn parse_google_client_id(raw: &str) -> String {
+    assert!(
+        raw.ends_with(".apps.googleusercontent.com"),
+        "GOOGLE_CLIENT_ID must look like 1234-abc.apps.googleusercontent.com \
+         (is this the client secret or the wrong value?)"
+    );
+    raw.to_string()
 }
 
 /// Base64 text -> 32 raw bytes -> `Key`. Panics at startup if either step
@@ -173,5 +185,16 @@ mod tests {
     #[should_panic(expected = "must be 'plunk' or 'log'")]
     fn unknown_mailer_panics() {
         mail_config_from(Some("smtp"), None, || "key".to_string());
+    }
+    #[test]
+    fn a_google_client_id_is_accepted() {
+        let id = parse_google_client_id("123-abc.apps.googleusercontent.com");
+        assert_eq!(id, "123-abc.apps.googleusercontent.com");
+    }
+
+    #[test]
+    #[should_panic(expected = "must look like")]
+    fn something_else_is_refused() {
+        parse_google_client_id("GOCSPX-not-a-client-id");
     }
 }

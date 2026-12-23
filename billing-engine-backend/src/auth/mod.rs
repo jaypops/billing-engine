@@ -2,14 +2,16 @@ use serde::Serialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-pub mod extractor;
-pub mod password;
-pub mod session;
-pub mod codes;
-pub mod code_service;
-pub mod flows;
-pub mod rate_limit;
 pub mod client_ip;
+pub mod code_service;
+pub mod codes;
+pub mod extractor;
+pub mod flows;
+pub mod google;
+pub mod password;
+pub mod rate_limit;
+pub mod session;
+pub mod social;
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct CurrentUser {
