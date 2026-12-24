@@ -87,7 +87,13 @@ mod tests {
 
     #[test]
     fn junk_headers_fail() {
-        for bad in ["", "t=abc", "v1=whk_1:00", "t=1700000000", "t=1700000000,v1=zz"] {
+        for bad in [
+            "",
+            "t=abc",
+            "v1=whk_1:00",
+            "t=1700000000",
+            "t=1700000000,v1=zz",
+        ] {
             assert!(!verify(SECRET, bad, BODY, NOW), "{bad:?}");
         }
     }

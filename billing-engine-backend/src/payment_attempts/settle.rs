@@ -69,6 +69,7 @@ pub async fn settle(
         };
     }
 
+    crate::invoices::mark_paid(&mut *conn, attempt_id, now).await?;
     // 2. SAVE the authorization. This happens before the subscription check on
     //    purpose: a paying customer's card is kept even if the subscription was
     //    canceled. Saved and AlreadySaved are both fine here.

@@ -6,6 +6,7 @@ mod auth;
 mod config;
 mod crypto;
 mod error;
+mod invoices;
 mod mailer;
 mod money;
 mod payment_attempts;

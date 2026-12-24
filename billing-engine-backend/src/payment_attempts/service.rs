@@ -1,8 +1,8 @@
+use super::model::{PaymentAttempt, PaymentStatus, ReviewReason};
+use crate::invoices::open_invoice;
+use crate::{error::AppError, subscription::status::SubscriptionStatus};
 use sqlx::PgConnection;
 use uuid::Uuid;
-
-use super::model::{PaymentAttempt, PaymentStatus, ReviewReason};
-use crate::{error::AppError, subscription::status::SubscriptionStatus};
 
 const OPEN_ATTEMPT_CONSTRAINT: &str = "payment_attempts_one_open_per_subscription";
 const REFERENCE_CONSTRAINT: &str = "payment_attempts_reference_key";
@@ -47,13 +47,22 @@ pub async fn create_pending(
         return Err(AppError::Validation("plan is not active".into()));
     }
 
+    let invoice = open_invoice(
+        conn,
+        subscription_id,
+        1,
+        row.plan_amount,
+        &row.plan_currency,
+    )
+    .await?;
+
     sqlx::query_as!(
         PaymentAttempt,
         r#"
         INSERT INTO payment_attempts
-            (id, subscription_id, reference, amount, currency, status)
+            (id, subscription_id, reference, amount, currency, status, invoice_id)
         VALUES
-            ($1, $2, $3, $4, $5, 'pending')
+            ($1, $2, $3, $4, $5, 'pending', $6)
         RETURNING
             id,
             subscription_id,
@@ -70,8 +79,9 @@ pub async fn create_pending(
         Uuid::now_v7(),
         subscription_id,
         reference,
-        row.plan_amount,
-        row.plan_currency,
+        invoice.amount,
+        invoice.currency,
+        invoice.id,
     )
     .fetch_one(&mut *conn)
     .await
