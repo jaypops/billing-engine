@@ -80,10 +80,7 @@ pub async fn delete_session(pool: &PgPool, token: &str) -> Result<(), AppError> 
 /// Delete every session for a user (password reset, "log out everywhere").
 /// Takes a connection so it can join the transaction that changed the
 /// password: if the password changes, the old sessions must die with it.
-pub async fn delete_all_sessions(
-    conn: &mut PgConnection,
-    user_id: Uuid,
-) -> Result<u64, AppError> {
+pub async fn delete_all_sessions(conn: &mut PgConnection, user_id: Uuid) -> Result<u64, AppError> {
     let result = sqlx::query!(r#"DELETE FROM sessions WHERE user_id = $1"#, user_id)
         .execute(&mut *conn)
         .await?;

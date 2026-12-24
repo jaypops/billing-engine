@@ -6,16 +6,12 @@ use uuid::Uuid;
 
 use crate::{
     error::AppError,
-    paystack::{
-        client::PaystackClient, error::PaystackError, types::InitializeTransactionRequest,
-    },
+    paystack::{client::PaystackClient, error::PaystackError, types::InitializeTransactionRequest},
 };
 
 use super::{
     model::PaymentStatus,
-    service::{
-        create_pending, fetch_customer_email, record_checkout, transition_attempt_status,
-    },
+    service::{create_pending, fetch_customer_email, record_checkout, transition_attempt_status},
 };
 
 pub fn new_reference() -> String {

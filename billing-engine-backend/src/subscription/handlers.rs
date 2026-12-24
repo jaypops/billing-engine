@@ -9,7 +9,12 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
-    auth::{extractor::{AdminUser, AuthUser}, owner_for}, error::AppError, state::AppState,
+    auth::{
+        extractor::{AdminUser, AuthUser},
+        owner_for,
+    },
+    error::AppError,
+    state::AppState,
 };
 
 use super::model::Subscription;
@@ -35,8 +40,6 @@ pub struct ListSubscriptionsResponse {
 fn service(state: &AppState) -> SubscriptionService {
     SubscriptionService::new(state.db.clone())
 }
-
-
 
 #[utoipa::path(
     post,
@@ -105,27 +108,27 @@ pub async fn list(
     Ok(Json(ListSubscriptionsResponse { subscriptions }))
 }
 
-#[utoipa::path(
-    post,
-    tag = "subscriptions",
-    path = "/subscriptions/{id}/activate",
-    security(("bearer_auth" = [])),
-    params(("id" = Uuid, Path, description = "Subscription id")),
-    responses(
-        (status = 200, description = "Subscription activated", body = SubscriptionResponse),
-        (status = 401, description = "Unauthorized"),
-        (status = 403, description = "Admin only"),
-        (status = 404, description = "Not found"),
-        (status = 409, description = "Invalid status for activation"),
-    ),
-)]
-pub async fn activate(
-    State(state): State<AppState>,
-    AdminUser(_auth): AdminUser,
-    Path(id): Path<Uuid>,
-) -> Result<Json<SubscriptionResponse>, AppError> {
-    let mut tx = state.db.begin().await?;
-    let subscription = SubscriptionService::activate_pending(&mut tx, id, None, Utc::now()).await?;
-    tx.commit().await?;
-    Ok(Json(SubscriptionResponse { subscription }))
-}
+// #[utoipa::path(
+//     post,
+//     tag = "subscriptions",
+//     path = "/subscriptions/{id}/activate",
+//     security(("bearer_auth" = [])),
+//     params(("id" = Uuid, Path, description = "Subscription id")),
+//     responses(
+//         (status = 200, description = "Subscription activated", body = SubscriptionResponse),
+//         (status = 401, description = "Unauthorized"),
+//         (status = 403, description = "Admin only"),
+//         (status = 404, description = "Not found"),
+//         (status = 409, description = "Invalid status for activation"),
+//     ),
+// )]
+// pub async fn activate(
+//     State(state): State<AppState>,
+//     AdminUser(_auth): AdminUser,
+//     Path(id): Path<Uuid>,
+// ) -> Result<Json<SubscriptionResponse>, AppError> {
+//     let mut tx = state.db.begin().await?;
+//     let subscription = SubscriptionService::activate_pending(&mut tx, id, None, Utc::now()).await?;
+//     tx.commit().await?;
+//     Ok(Json(SubscriptionResponse { subscription }))
+// }

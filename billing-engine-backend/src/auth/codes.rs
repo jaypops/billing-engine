@@ -100,7 +100,10 @@ pub fn compute_hmac(
     purpose: CodePurpose,
     code: &str,
 ) -> [u8; HMAC_LEN] {
-    mac_for(key, user_id, purpose, code).finalize().into_bytes().into()
+    mac_for(key, user_id, purpose, code)
+        .finalize()
+        .into_bytes()
+        .into()
 }
 
 /// Constant-time check of a submitted code against a stored HMAC.
@@ -178,7 +181,12 @@ mod tests {
 
         assert_ne!(
             base,
-            compute_hmac(&key(), Uuid::now_v7(), CodePurpose::EmailVerification, "123456"),
+            compute_hmac(
+                &key(),
+                Uuid::now_v7(),
+                CodePurpose::EmailVerification,
+                "123456"
+            ),
             "user id must be bound in"
         );
         assert_ne!(
@@ -203,11 +211,41 @@ mod tests {
         let user = Uuid::now_v7();
         let stored = compute_hmac(&key(), user, CodePurpose::PasswordReset, "482910");
 
-        assert!(verify_hmac(&key(), user, CodePurpose::PasswordReset, "482910", &stored));
-        assert!(!verify_hmac(&key(), user, CodePurpose::PasswordReset, "482911", &stored));
-        assert!(!verify_hmac(&key(), user, CodePurpose::EmailVerification, "482910", &stored));
-        assert!(!verify_hmac(&key(), Uuid::now_v7(), CodePurpose::PasswordReset, "482910", &stored));
-        assert!(!verify_hmac(&other_key(), user, CodePurpose::PasswordReset, "482910", &stored));
+        assert!(verify_hmac(
+            &key(),
+            user,
+            CodePurpose::PasswordReset,
+            "482910",
+            &stored
+        ));
+        assert!(!verify_hmac(
+            &key(),
+            user,
+            CodePurpose::PasswordReset,
+            "482911",
+            &stored
+        ));
+        assert!(!verify_hmac(
+            &key(),
+            user,
+            CodePurpose::EmailVerification,
+            "482910",
+            &stored
+        ));
+        assert!(!verify_hmac(
+            &key(),
+            Uuid::now_v7(),
+            CodePurpose::PasswordReset,
+            "482910",
+            &stored
+        ));
+        assert!(!verify_hmac(
+            &other_key(),
+            user,
+            CodePurpose::PasswordReset,
+            "482910",
+            &stored
+        ));
     }
 
     #[test]
@@ -215,8 +253,20 @@ mod tests {
         let user = Uuid::now_v7();
         let stored = compute_hmac(&key(), user, CodePurpose::EmailVerification, "123456");
 
-        assert!(!verify_hmac(&key(), user, CodePurpose::EmailVerification, "123456", &stored[..31]));
-        assert!(!verify_hmac(&key(), user, CodePurpose::EmailVerification, "123456", &[]));
+        assert!(!verify_hmac(
+            &key(),
+            user,
+            CodePurpose::EmailVerification,
+            "123456",
+            &stored[..31]
+        ));
+        assert!(!verify_hmac(
+            &key(),
+            user,
+            CodePurpose::EmailVerification,
+            "123456",
+            &[]
+        ));
     }
 
     #[test]
@@ -228,15 +278,15 @@ mod tests {
 
     #[test]
     fn debug_redacts_the_key() {
-        assert_eq!(
-            format!("{:?}", key()),
-            r#"CodeKey { bytes: "<redacted>" }"#
-        );
+        assert_eq!(format!("{:?}", key()), r#"CodeKey { bytes: "<redacted>" }"#);
     }
 
     #[test]
     fn purpose_strings_match_the_migration() {
-        assert_eq!(CodePurpose::EmailVerification.as_str(), "email_verification");
+        assert_eq!(
+            CodePurpose::EmailVerification.as_str(),
+            "email_verification"
+        );
         assert_eq!(CodePurpose::PasswordReset.as_str(), "password_reset");
         assert_eq!(CodePurpose::ALL.len(), 2);
     }

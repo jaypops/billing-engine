@@ -16,7 +16,6 @@ pub struct AuthUser {
 
 pub struct AdminUser(pub AuthUser);
 
-
 impl FromRequestParts<AppState> for AuthUser {
     type Rejection = AppError;
 
@@ -47,7 +46,6 @@ impl FromRequestParts<AppState> for AuthUser {
         })
     }
 }
-
 
 impl FromRequestParts<AppState> for AdminUser {
     type Rejection = AppError;

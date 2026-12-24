@@ -95,8 +95,7 @@ mod tests {
             "error should name the payment attempt id: {msg}"
         );
         assert!(
-            !msg.contains(&format!("{:?}", row.nonce))
-                && !msg.contains("205"), // 0xCD = 205; the nonce is [0xCD; 11]
+            !msg.contains(&format!("{:?}", row.nonce)) && !msg.contains("205"), // 0xCD = 205; the nonce is [0xCD; 11]
             "error should not contain nonce bytes: {msg}"
         );
     }

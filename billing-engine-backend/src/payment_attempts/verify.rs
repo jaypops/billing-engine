@@ -261,7 +261,10 @@ mod tests {
     #[test]
     fn success_on_a_failed_attempt_is_a_late_success() {
         assert_eq!(
-            interpret_verify(&attempt(PaymentStatus::Failed), &tx(TransactionStatus::Success)),
+            interpret_verify(
+                &attempt(PaymentStatus::Failed),
+                &tx(TransactionStatus::Success)
+            ),
             VerifyOutcome::LateSuccess
         );
     }
@@ -269,7 +272,10 @@ mod tests {
     #[test]
     fn success_on_a_settled_attempt_changes_nothing() {
         assert_eq!(
-            interpret_verify(&attempt(PaymentStatus::Success), &tx(TransactionStatus::Success)),
+            interpret_verify(
+                &attempt(PaymentStatus::Success),
+                &tx(TransactionStatus::Success)
+            ),
             VerifyOutcome::NoChange(NoChangeReason::AlreadySettled)
         );
     }
@@ -340,7 +346,10 @@ mod tests {
 
     #[test]
     fn an_unrecognised_status_changes_nothing_and_needs_attention() {
-        let outcome = interpret_verify(&attempt(PaymentStatus::Pending), &tx(TransactionStatus::Unknown));
+        let outcome = interpret_verify(
+            &attempt(PaymentStatus::Pending),
+            &tx(TransactionStatus::Unknown),
+        );
         assert_eq!(
             outcome,
             VerifyOutcome::NoChange(NoChangeReason::UnrecognisedStatus)
@@ -353,7 +362,10 @@ mod tests {
     #[test]
     fn not_found_unknown_older_than_grace_marks_failed() {
         let a = aged(PaymentStatus::Unknown, NOT_FOUND_GRACE_MINUTES + 5);
-        assert_eq!(interpret_not_found(&a, Utc::now()), VerifyOutcome::MarkFailed);
+        assert_eq!(
+            interpret_not_found(&a, Utc::now()),
+            VerifyOutcome::MarkFailed
+        );
     }
 
     #[test]

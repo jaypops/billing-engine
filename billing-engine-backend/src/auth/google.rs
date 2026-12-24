@@ -313,10 +313,16 @@ mod tests {
         assert!(!check(&c).unwrap().email_verified);
 
         c.as_object_mut().unwrap().remove("email_verified");
-        assert!(!check(&c).unwrap().email_verified, "missing means not verified");
+        assert!(
+            !check(&c).unwrap().email_verified,
+            "missing means not verified"
+        );
 
         c["email_verified"] = json!("true");
-        assert!(check(&c).unwrap().email_verified, "the string form is accepted");
+        assert!(
+            check(&c).unwrap().email_verified,
+            "the string form is accepted"
+        );
     }
 
     #[test]
@@ -351,20 +357,29 @@ mod tests {
 
     #[tokio::test]
     async fn garbage_is_rejected_without_fetching_keys() {
-        assert_eq!(offline_verifier().verify("garbage").await, Err(GoogleError::InvalidToken));
+        assert_eq!(
+            offline_verifier().verify("garbage").await,
+            Err(GoogleError::InvalidToken)
+        );
     }
 
     #[tokio::test]
     async fn the_none_algorithm_is_rejected() {
         // {"alg":"none","typ":"JWT"} . {"sub":"x"} . (no signature)
         let token = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJ4In0.";
-        assert_eq!(offline_verifier().verify(token).await, Err(GoogleError::InvalidToken));
+        assert_eq!(
+            offline_verifier().verify(token).await,
+            Err(GoogleError::InvalidToken)
+        );
     }
 
     #[tokio::test]
     async fn a_shared_secret_algorithm_is_rejected_by_the_real_entry_point() {
         let token = sign(&valid_claims(), Algorithm::HS256);
-        assert_eq!(offline_verifier().verify(&token).await, Err(GoogleError::InvalidToken));
+        assert_eq!(
+            offline_verifier().verify(&token).await,
+            Err(GoogleError::InvalidToken)
+        );
     }
 
     /// Real network call. Run deliberately:
@@ -372,7 +387,10 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn google_keys_real_fetch() {
-        let keys = GoogleVerifier::new(CLIENT_ID.into()).fetch_jwks().await.unwrap();
+        let keys = GoogleVerifier::new(CLIENT_ID.into())
+            .fetch_jwks()
+            .await
+            .unwrap();
         assert!(!keys.keys.is_empty());
     }
 }

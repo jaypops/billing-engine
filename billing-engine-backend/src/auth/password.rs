@@ -24,4 +24,3 @@ pub fn verify_password(password: &str, password_hash: &str) -> Result<bool, AppE
         Err(e) => Err(AppError::Internal(e.to_string())),
     }
 }
-

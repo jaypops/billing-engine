@@ -33,7 +33,9 @@ impl std::fmt::Debug for IssueOutcome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             IssueOutcome::Issued { .. } => f.write_str("Issued { code: <redacted> }"),
-            IssueOutcome::CooldownActive { retry_after_seconds } => f
+            IssueOutcome::CooldownActive {
+                retry_after_seconds,
+            } => f
                 .debug_struct("CooldownActive")
                 .field("retry_after_seconds", retry_after_seconds)
                 .finish(),
@@ -248,12 +250,7 @@ mod tests {
     }
 
     /// Issue in its own transaction and return the plaintext code.
-    async fn issue(
-        pool: &PgPool,
-        user: Uuid,
-        purpose: CodePurpose,
-        now: DateTime<Utc>,
-    ) -> String {
+    async fn issue(pool: &PgPool, user: Uuid, purpose: CodePurpose, now: DateTime<Utc>) -> String {
         let mut tx = pool.begin().await.unwrap();
         let outcome = issue_code(&mut *tx, &key(), user, purpose, now)
             .await
@@ -354,16 +351,27 @@ mod tests {
         tx.commit().await.unwrap();
 
         match outcome {
-            IssueOutcome::CooldownActive { retry_after_seconds } => {
+            IssueOutcome::CooldownActive {
+                retry_after_seconds,
+            } => {
                 assert!((1..=RESEND_COOLDOWN_SECONDS).contains(&retry_after_seconds));
             }
             other => panic!("expected CooldownActive, got {other:?}"),
         }
 
-        assert_eq!(live_count(&pool, user, CodePurpose::EmailVerification).await, 1);
         assert_eq!(
-            verify(&pool, user, CodePurpose::EmailVerification, &first, t0 + Duration::seconds(11))
-                .await,
+            live_count(&pool, user, CodePurpose::EmailVerification).await,
+            1
+        );
+        assert_eq!(
+            verify(
+                &pool,
+                user,
+                CodePurpose::EmailVerification,
+                &first,
+                t0 + Duration::seconds(11)
+            )
+            .await,
             VerifyCodeOutcome::Verified,
             "the first code must still work"
         );
@@ -377,7 +385,10 @@ mod tests {
         let later = t0 + Duration::seconds(RESEND_COOLDOWN_SECONDS + 1);
         let second = issue(&pool, user, CodePurpose::EmailVerification, later).await;
 
-        assert_eq!(live_count(&pool, user, CodePurpose::EmailVerification).await, 1);
+        assert_eq!(
+            live_count(&pool, user, CodePurpose::EmailVerification).await,
+            1
+        );
 
         let total = sqlx::query!(
             r#"SELECT COUNT(*) AS "count!" FROM one_time_codes WHERE user_id = $1"#,
@@ -456,10 +467,22 @@ mod tests {
         let code = issue(&pool, user, CodePurpose::EmailVerification, t0).await;
 
         assert_eq!(
-            verify(&pool, user, CodePurpose::EmailVerification, wrong_code(&code), t0).await,
-            VerifyCodeOutcome::Wrong { attempts_left: MAX_ATTEMPTS - 1 }
+            verify(
+                &pool,
+                user,
+                CodePurpose::EmailVerification,
+                wrong_code(&code),
+                t0
+            )
+            .await,
+            VerifyCodeOutcome::Wrong {
+                attempts_left: MAX_ATTEMPTS - 1
+            }
         );
-        assert_eq!(attempts(&pool, user, CodePurpose::EmailVerification).await, 1);
+        assert_eq!(
+            attempts(&pool, user, CodePurpose::EmailVerification).await,
+            1
+        );
 
         assert_eq!(
             verify(&pool, user, CodePurpose::EmailVerification, &code, t0).await,
@@ -476,8 +499,17 @@ mod tests {
 
         for i in 1..=MAX_ATTEMPTS {
             assert_eq!(
-                verify(&pool, user, CodePurpose::PasswordReset, wrong_code(&code), t0).await,
-                VerifyCodeOutcome::Wrong { attempts_left: MAX_ATTEMPTS - i }
+                verify(
+                    &pool,
+                    user,
+                    CodePurpose::PasswordReset,
+                    wrong_code(&code),
+                    t0
+                )
+                .await,
+                VerifyCodeOutcome::Wrong {
+                    attempts_left: MAX_ATTEMPTS - i
+                }
             );
         }
 
@@ -506,7 +538,10 @@ mod tests {
             verify(&pool, user, CodePurpose::EmailVerification, &code, late).await,
             VerifyCodeOutcome::Expired
         );
-        assert_eq!(attempts(&pool, user, CodePurpose::EmailVerification).await, 0);
+        assert_eq!(
+            attempts(&pool, user, CodePurpose::EmailVerification).await,
+            0
+        );
     }
 
     #[sqlx::test]
@@ -522,14 +557,24 @@ mod tests {
                 "{junk:?}"
             );
         }
-        assert_eq!(attempts(&pool, user, CodePurpose::EmailVerification).await, 0);
+        assert_eq!(
+            attempts(&pool, user, CodePurpose::EmailVerification).await,
+            0
+        );
     }
 
     #[sqlx::test]
     async fn no_code_issued_means_no_active_code(pool: PgPool) {
         let user = seed_user(&pool).await;
         assert_eq!(
-            verify(&pool, user, CodePurpose::EmailVerification, "123456", Utc::now()).await,
+            verify(
+                &pool,
+                user,
+                CodePurpose::EmailVerification,
+                "123456",
+                Utc::now()
+            )
+            .await,
             VerifyCodeOutcome::NoActiveCode
         );
     }

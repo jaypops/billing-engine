@@ -112,7 +112,12 @@ pub async fn settle(
 
     // 5. FLAG a missing authorization (only reached after activation).
     if no_authorization {
-        record_review_reason(&mut *conn, attempt_id, ReviewReason::NoReusableAuthorization).await?;
+        record_review_reason(
+            &mut *conn,
+            attempt_id,
+            ReviewReason::NoReusableAuthorization,
+        )
+        .await?;
         tracing::error!(
             attempt_id = %attempt_id,
             subscription_id = %subscription.id,
@@ -181,9 +186,15 @@ mod tests {
         let mut tx = pool.begin().await.unwrap();
         let attempt = make_attempt(&mut *tx, subscription_id).await;
 
-        let outcome = settle(&mut *tx, attempt.id, Some(&storable()), &test_key(), Utc::now())
-            .await
-            .unwrap();
+        let outcome = settle(
+            &mut *tx,
+            attempt.id,
+            Some(&storable()),
+            &test_key(),
+            Utc::now(),
+        )
+        .await
+        .unwrap();
         assert_eq!(outcome, SettleOutcome::Activated);
 
         let (status, reason) = attempt_state(&mut *tx, attempt.id).await;
@@ -207,9 +218,15 @@ mod tests {
         let mut tx = pool.begin().await.unwrap();
         let attempt = make_attempt(&mut *tx, subscription_id).await;
 
-        let first = settle(&mut *tx, attempt.id, Some(&storable()), &test_key(), Utc::now())
-            .await
-            .unwrap();
+        let first = settle(
+            &mut *tx,
+            attempt.id,
+            Some(&storable()),
+            &test_key(),
+            Utc::now(),
+        )
+        .await
+        .unwrap();
         assert_eq!(first, SettleOutcome::Activated);
 
         let before = sqlx::query!(
@@ -223,9 +240,15 @@ mod tests {
         .await
         .unwrap();
 
-        let second = settle(&mut *tx, attempt.id, Some(&storable()), &test_key(), Utc::now())
-            .await
-            .unwrap();
+        let second = settle(
+            &mut *tx,
+            attempt.id,
+            Some(&storable()),
+            &test_key(),
+            Utc::now(),
+        )
+        .await
+        .unwrap();
         assert_eq!(second, SettleOutcome::AlreadySettled);
 
         let auth_count = sqlx::query!(
@@ -269,9 +292,15 @@ mod tests {
         .await
         .unwrap();
 
-        let outcome = settle(&mut *tx, attempt.id, Some(&storable()), &test_key(), Utc::now())
-            .await
-            .unwrap();
+        let outcome = settle(
+            &mut *tx,
+            attempt.id,
+            Some(&storable()),
+            &test_key(),
+            Utc::now(),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             outcome,
             SettleOutcome::PaidNotActivated(ReviewReason::SubscriptionNotPending)
@@ -338,13 +367,25 @@ mod tests {
         .await
         .unwrap();
 
-        let result = settle(&mut *tx, attempt.id, Some(&storable()), &test_key(), Utc::now()).await;
+        let result = settle(
+            &mut *tx,
+            attempt.id,
+            Some(&storable()),
+            &test_key(),
+            Utc::now(),
+        )
+        .await;
         assert!(matches!(result, Err(AppError::Conflict(_))));
 
         // Nothing was claimed, saved or activated.
         let (status, _) = attempt_state(&mut *tx, attempt.id).await;
         assert_eq!(status, PaymentStatus::Failed);
-        assert!(fetch_by_attempt_id(&mut *tx, attempt.id).await.unwrap().is_none());
+        assert!(
+            fetch_by_attempt_id(&mut *tx, attempt.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
             sub_status(&mut *tx, subscription_id).await,
             SubscriptionStatus::Pending

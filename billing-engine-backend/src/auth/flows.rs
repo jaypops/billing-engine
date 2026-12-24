@@ -347,10 +347,13 @@ mod tests {
     }
 
     async fn password_hash_of(pool: &PgPool, email: &str) -> String {
-        sqlx::query_scalar!(r#"SELECT password_hash AS "password_hash!" FROM users WHERE email = $1"#, email)
-            .fetch_one(pool)
-            .await
-            .unwrap()
+        sqlx::query_scalar!(
+            r#"SELECT password_hash AS "password_hash!" FROM users WHERE email = $1"#,
+            email
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
     }
 
     // --- normalize_email --------------------------------------------------
@@ -512,9 +515,14 @@ mod tests {
             .await
             .unwrap();
 
-        let out = resend_verification(&pool, &key(), "cool@example.com", t0 + Duration::seconds(10))
-            .await
-            .unwrap();
+        let out = resend_verification(
+            &pool,
+            &key(),
+            "cool@example.com",
+            t0 + Duration::seconds(10),
+        )
+        .await
+        .unwrap();
         assert_eq!(out, None);
     }
 
@@ -615,10 +623,14 @@ mod tests {
         let first = forgot_password(&pool, &key(), "twice@example.com", t0)
             .await
             .unwrap();
-        let second =
-            forgot_password(&pool, &key(), "twice@example.com", t0 + Duration::seconds(5))
-                .await
-                .unwrap();
+        let second = forgot_password(
+            &pool,
+            &key(),
+            "twice@example.com",
+            t0 + Duration::seconds(5),
+        )
+        .await
+        .unwrap();
 
         assert!(first.is_some());
         assert_eq!(second, None);
@@ -648,7 +660,10 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(password_hash_of(&pool, "reset@example.com").await, "new-hash");
+        assert_eq!(
+            password_hash_of(&pool, "reset@example.com").await,
+            "new-hash"
+        );
         assert!(
             is_verified(&pool, "reset@example.com").await,
             "a reset proves inbox ownership"
@@ -685,7 +700,10 @@ mod tests {
         .await;
 
         assert!(matches!(result, Err(AppError::Validation(_))));
-        assert_eq!(password_hash_of(&pool, "nope@example.com").await, "old-hash");
+        assert_eq!(
+            password_hash_of(&pool, "nope@example.com").await,
+            "old-hash"
+        );
         assert!(find_user_by_session(&pool, &token).await.unwrap().is_some());
         let attempts = sqlx::query_scalar!(
             r#"SELECT attempts FROM one_time_codes
@@ -707,8 +725,15 @@ mod tests {
                 .unwrap(),
         );
 
-        let result =
-            reset_password(&pool, &key(), "mix@example.com", &verification, "new-hash", t0).await;
+        let result = reset_password(
+            &pool,
+            &key(),
+            "mix@example.com",
+            &verification,
+            "new-hash",
+            t0,
+        )
+        .await;
 
         assert!(matches!(result, Err(AppError::Validation(_))));
         assert_eq!(password_hash_of(&pool, "mix@example.com").await, "old-hash");
@@ -730,11 +755,13 @@ mod tests {
         reset_password(&pool, &key(), "single@example.com", &code, "hash-a", t0)
             .await
             .unwrap();
-        let again =
-            reset_password(&pool, &key(), "single@example.com", &code, "hash-b", t0).await;
+        let again = reset_password(&pool, &key(), "single@example.com", &code, "hash-b", t0).await;
 
         assert!(matches!(again, Err(AppError::Validation(_))));
-        assert_eq!(password_hash_of(&pool, "single@example.com").await, "hash-a");
+        assert_eq!(
+            password_hash_of(&pool, "single@example.com").await,
+            "hash-a"
+        );
     }
 
     #[sqlx::test]

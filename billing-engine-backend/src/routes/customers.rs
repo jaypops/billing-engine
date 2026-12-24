@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-
 use crate::{auth::extractor::AuthUser, error::AppError, state::AppState};
 
 #[derive(Serialize, ToSchema)]
@@ -35,8 +34,6 @@ pub struct ListCustomersQuery {
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
-
-
 
 #[utoipa::path(
     post,
@@ -123,7 +120,6 @@ pub async fn create_customer(
         (status = 404, description = "Customer not found"),
     )
 )]
-
 
 pub async fn get_customer(
     State(state): State<AppState>,

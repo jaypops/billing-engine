@@ -2,7 +2,6 @@ use chrono::{DateTime, Months, Utc};
 
 use crate::routes::plans::BillingInterval;
 
-
 pub fn period_end(
     anchor: DateTime<Utc>,
     interval: BillingInterval,

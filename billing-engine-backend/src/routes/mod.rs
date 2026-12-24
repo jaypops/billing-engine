@@ -62,7 +62,6 @@ pub fn app() -> axum::Router<AppState> {
             crate::subscription::handlers::list
         ))
         .routes(routes!(crate::subscription::handlers::get))
-        .routes(routes!(crate::subscription::handlers::activate))
         .routes(routes!(crate::payment_attempts::handlers::pay))
         .routes(routes!(crate::payment_attempts::handlers::verify))
         .split_for_parts();

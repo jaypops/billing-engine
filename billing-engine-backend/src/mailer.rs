@@ -161,12 +161,7 @@ impl PlunkMailer {
         }
     }
 
-    async fn send_code(
-        &self,
-        to: &str,
-        purpose: CodePurpose,
-        code: &str,
-    ) -> Result<(), MailError> {
+    async fn send_code(&self, to: &str, purpose: CodePurpose, code: &str) -> Result<(), MailError> {
         let (subject, body) = render(purpose);
         self.post(to, subject, &body, serde_json::json!({ "code": code }))
             .await
@@ -243,7 +238,10 @@ impl LogMailer {
     }
 
     fn send_account_exists(&self, to: &str) -> Result<(), MailError> {
-        tracing::warn!(to, "DEV MAILER: nothing was sent. Would send 'you already have an account'");
+        tracing::warn!(
+            to,
+            "DEV MAILER: nothing was sent. Would send 'you already have an account'"
+        );
         Ok(())
     }
 }
