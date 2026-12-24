@@ -18,6 +18,7 @@ pub struct Config {
     pub mail: MailConfig,
     pub client_ip_header: Option<String>,
     pub google_client_id: String,
+    pub paystack_webhook_secret: String,
 }
 
 const DEFAULT_PORT: u16 = 3000;
@@ -36,6 +37,7 @@ impl Config {
         let encryption_key = decode_key(&read_required(ENCRYPTION_KEY_VAR));
         let code_key = decode_code_key(&read_required(CODE_KEY_VAR));
         let google_client_id = parse_google_client_id(&read_required("GOOGLE_CLIENT_ID"));
+        let paystack_webhook_secret = read_required("PAYSTACK_WEBHOOK_SECRET");
         let mail = mail_config_from(
             std::env::var("MAILER").ok().as_deref(),
             std::env::var("APP_ENV").ok().as_deref(),
@@ -55,6 +57,7 @@ impl Config {
             mail,
             client_ip_header,
             google_client_id,
+            paystack_webhook_secret,
         }
     }
 }

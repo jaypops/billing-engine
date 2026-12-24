@@ -64,6 +64,7 @@ pub fn app() -> axum::Router<AppState> {
         .routes(routes!(crate::subscription::handlers::get))
         .routes(routes!(crate::payment_attempts::handlers::pay))
         .routes(routes!(crate::payment_attempts::handlers::verify))
+        .routes(routes!(crate::webhooks::paystack))
         .split_for_parts();
 
     router.merge(Scalar::with_url("/docs", api))

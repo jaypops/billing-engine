@@ -16,6 +16,7 @@ mod state;
 mod subscription;
 #[cfg(test)]
 mod test_support;
+mod webhooks;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
