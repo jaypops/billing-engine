@@ -7,6 +7,7 @@ mod config;
 mod crypto;
 mod error;
 mod invoices;
+mod jobs;
 mod mailer;
 mod money;
 mod payment_attempts;
@@ -41,17 +42,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let paystack_secret_key = config.paystack_secret_key.clone();
     let mailer = mailer::Mailer::from_config(&config.mail);
     let google = auth::google::GoogleVerifier::new(config.google_client_id.clone());
-
-    // Remove rate-limit windows that can no longer matter. This moves to the
-    // job queue when there is one.
     let purge_pool = pool.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
         loop {
             tick.tick().await;
-            match auth::rate_limit::purge_expired(&purge_pool, chrono::Utc::now()).await {
-                Ok(n) => tracing::debug!(removed = n, "purged old rate-limit windows"),
-                Err(err) => tracing::warn!(?err, "rate-limit purge failed"),
+            let queued = match purge_pool.acquire().await {
+                Ok(mut conn) => {
+                    jobs::enqueue(&mut conn, jobs::PURGE_RATE_LIMITS, "", chrono::Utc::now()).await
+                }
+                Err(err) => Err(err.into()),
+            };
+            if let Err(err) = queued {
+                tracing::warn!(?err, "could not queue the rate-limit purge");
             }
         }
     });
@@ -63,7 +66,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         mailer,
         google,
     };
-
+    tokio::spawn(jobs::worker(state.clone()));
     let app = routes::app().with_state(state);
 
     let addr = format!("0.0.0.0:{port}");
