@@ -4,11 +4,12 @@ use chrono::{DateTime, TimeDelta, Utc};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::{auth::rate_limit, error::AppError, state::AppState};
+use crate::{auth::rate_limit, error::AppError, state::AppState, webhooks::process_event};
 
 pub const PURGE_RATE_LIMITS: &str = "purge_rate_limits";
+pub const PROCESS_WEBHOOK: &str = "process_webhook";
 
-const MAX_ATTEMPTS: i32 = 5;
+const MAX_ATTEMPTS: i32 = 10;
 const STUCK_AFTER_MINUTES: i64 = 5;
 /// Must stay well below STUCK_AFTER_MINUTES.
 const JOB_TIMEOUT: Duration = Duration::from_secs(120);
@@ -67,6 +68,13 @@ async fn execute(state: &AppState, job: &Job) -> Result<(), AppError> {
         PURGE_RATE_LIMITS => {
             rate_limit::purge_expired(&state.db, Utc::now()).await?;
             Ok(())
+        }
+        PROCESS_WEBHOOK => {
+            let id = job
+                .payload
+                .parse()
+                .map_err(|_| AppError::Internal("bad webhook job payload".into()))?;
+            process_event(state, id).await
         }
         other => Err(AppError::Internal(format!(
             "unknown job kind {other} (payload {})",
@@ -194,7 +202,7 @@ mod tests {
         for _ in 0..MAX_ATTEMPTS {
             let job = claim(&pool, now).await.unwrap().expect("due again");
             fail(&pool, &job, "boom", now).await.unwrap();
-            now += TimeDelta::hours(1);
+            now += TimeDelta::days(1);
         }
 
         let status = sqlx::query_scalar!("SELECT status FROM jobs")

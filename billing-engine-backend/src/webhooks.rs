@@ -3,14 +3,15 @@ use axum::{
     extract::State,
     http::{HeaderMap, StatusCode},
 };
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::{
     error::AppError,
+    jobs,
     payment_attempts::orchestrate::{VerifyReport, verify_payment},
     paystack::signature,
     state::AppState,
@@ -22,11 +23,9 @@ use crate::{
     tag = "webhooks",
     request_body(content = String, content_type = "application/json"),
     responses(
-        (status = 200, description = "Event handled"),
+        (status = 200, description = "Event saved"),
         (status = 400, description = "Not a Paystack event"),
         (status = 401, description = "Bad signature"),
-        (status = 409, description = "Not confirmed yet, send again"),
-        (status = 500, description = "Failed, send again"),
     )
 )]
 pub async fn paystack(
@@ -49,18 +48,36 @@ pub async fn paystack(
     let json: Value = serde_json::from_str(text).map_err(|_| invalid())?;
     let event_type = json["event"].as_str().ok_or_else(invalid)?;
 
-    let event = store(&state.db, event_type, text).await?;
-    if event.processed_at.is_some() {
-        return Ok(StatusCode::OK);
+    // The event and its job are saved together, or neither is.
+    let mut tx = state.db.begin().await?;
+    if let Some(id) = store(&mut tx, event_type, text).await? {
+        jobs::enqueue(&mut tx, jobs::PROCESS_WEBHOOK, &id.to_string(), Utc::now()).await?;
     }
-
-    // An error here leaves the event unprocessed, and Paystack sends it again.
-    if let Some(reference) = charge_reference(event_type, &json) {
-        process_charge(&state, reference).await?;
-    }
-    mark_processed(&state.db, event.id).await?;
+    tx.commit().await?;
 
     Ok(StatusCode::OK)
+}
+
+/// Run by the job queue. An error makes the job retry.
+pub async fn process_event(state: &AppState, id: Uuid) -> Result<(), AppError> {
+    let event = sqlx::query!(
+        "SELECT event_type, body, processed_at FROM webhook_events WHERE id = $1",
+        id
+    )
+    .fetch_one(&state.db)
+    .await?;
+
+    if event.processed_at.is_some() {
+        return Ok(());
+    }
+
+    let json: Value =
+        serde_json::from_str(&event.body).map_err(|e| AppError::Internal(e.to_string()))?;
+
+    if let Some(reference) = charge_reference(&event.event_type, &json) {
+        process_charge(state, reference).await?;
+    }
+    mark_processed(&state.db, id).await
 }
 
 /// The payment reference, if this is an event we act on.
@@ -99,30 +116,28 @@ async fn process_charge(state: &AppState, reference: &str) -> Result<(), AppErro
     }
 }
 
-struct StoredEvent {
-    id: Uuid,
-    processed_at: Option<DateTime<Utc>>,
-}
-
-/// Save the event, or return the row already saved for this exact body.
-async fn store(pool: &PgPool, event_type: &str, body: &str) -> Result<StoredEvent, AppError> {
-    let event = sqlx::query_as!(
-        StoredEvent,
+/// Save the event. `None` means this exact body was already saved.
+async fn store(
+    conn: &mut PgConnection,
+    event_type: &str,
+    body: &str,
+) -> Result<Option<Uuid>, AppError> {
+    let id = sqlx::query_scalar!(
         r#"
         INSERT INTO webhook_events (id, body_hash, event_type, body)
         VALUES ($1, $2, $3, $4)
-        ON CONFLICT (body_hash) DO UPDATE SET body_hash = EXCLUDED.body_hash
-        RETURNING id AS "id!", processed_at AS "processed_at?"
+        ON CONFLICT (body_hash) DO NOTHING
+        RETURNING id
         "#,
         Uuid::now_v7(),
         hex::encode(Sha256::digest(body.as_bytes())),
         event_type,
         body,
     )
-    .fetch_one(pool)
+    .fetch_optional(&mut *conn)
     .await?;
 
-    Ok(event)
+    Ok(id)
 }
 
 async fn mark_processed(pool: &PgPool, id: Uuid) -> Result<(), AppError> {
@@ -147,13 +162,19 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn a_repeat_finds_the_first_row_and_its_state(pool: PgPool) {
-        let first = store(&pool, "charge.success", "{}").await.unwrap();
-        assert!(first.processed_at.is_none());
-        mark_processed(&pool, first.id).await.unwrap();
-
-        let again = store(&pool, "charge.success", "{}").await.unwrap();
-        assert_eq!(again.id, first.id);
-        assert!(again.processed_at.is_some());
+    async fn a_repeated_event_is_not_saved_twice(pool: PgPool) {
+        let mut conn = pool.acquire().await.unwrap();
+        assert!(
+            store(&mut conn, "charge.success", "{}")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store(&mut conn, "charge.success", "{}")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }
